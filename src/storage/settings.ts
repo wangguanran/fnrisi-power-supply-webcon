@@ -135,7 +135,7 @@ export function undoRecipeOp(): RecipeV1 | null {
 }
 
 export interface TransportPrefs {
-  mode: 'usb' | 'ws';
+  mode: 'usb' | 'ws' | 'local';
   wsUrl: string;
 }
 

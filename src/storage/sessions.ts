@@ -4,6 +4,8 @@
 
 export interface SampleRow {
   ts: number;
+  /** Exact relative seconds for imported/selected traces (no device epoch). */
+  relativeS?: number;
   vin?: number;
   vout?: number;
   iout?: number;
@@ -25,12 +27,23 @@ export interface SessionMeta {
   samplePeriodMs: number;
   device?: { model?: string; hw?: string; fw?: string };
   recipeName?: string;
+  /** Saved power windows keep the original samples that bracket both edges. */
+  power?: { origin: string; duration: number; range: [number, number] | null };
 }
 
 const DB = 'dps150.sessions';
 const META = 'meta';
 const DATA = 'data';
 const CHUNK = 10000;
+
+const updates = new EventTarget();
+export function onSessionsChanged(fn: () => void): () => void {
+  updates.addEventListener('change', fn);
+  return () => updates.removeEventListener('change', fn);
+}
+function changed(): void {
+  updates.dispatchEvent(new Event('change'));
+}
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -87,10 +100,11 @@ export async function startSession(
   const full: SessionMeta = { ...meta, id, createdAt: Date.now(), count: 0 };
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(META, 'readwrite');
-    tx.objectStore(META).put(full);
+    tx.objectStore(META).add(full);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
+  changed();
   let chunk: SampleRow[] = [];
   let chunksStored = 0;
 
@@ -110,8 +124,10 @@ export async function startSession(
   return {
     id,
     async append(rows: SampleRow[]): Promise<void> {
-      chunk.push(...rows);
-      if (chunk.length >= CHUNK) await flush();
+      for (const row of rows) {
+        chunk.push(row);
+        if (chunk.length >= CHUNK) await flush();
+      }
     },
     async finish(): Promise<void> {
       await flush();
@@ -135,8 +151,32 @@ export async function startSession(
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });
+      changed();
     },
   };
+}
+
+/** Import a completed capture atomically, so a failed import leaves no partial session. */
+export async function savePowerSession(
+  name: string, power: NonNullable<SessionMeta['power']>, rows: SampleRow[],
+): Promise<SessionMeta> {
+  const db = await openDb();
+  const id = crypto.randomUUID();
+  const createdAt = Date.now();
+  const meta: SessionMeta = {
+    id, name, power, createdAt, endedAt: createdAt, count: rows.length, samplePeriodMs: 0,
+  };
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([META, DATA], 'readwrite');
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error);
+    tx.objectStore(META).add(meta);
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      tx.objectStore(DATA).add({ chunkId: `${id}:${i / CHUNK}`, id, rows: rows.slice(i, i + CHUNK) });
+    }
+  });
+  changed();
+  return meta;
 }
 
 export async function loadSessionRows(id: string, cb: (row: SampleRow) => void): Promise<number> {
@@ -144,36 +184,57 @@ export async function loadSessionRows(id: string, cb: (row: SampleRow) => void):
   let count = 0;
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(DATA, 'readonly');
-    const cur = tx.objectStore(DATA).openCursor(IDBKeyRange.bound(`${id}:`, `${id}:\uffff`));
-    cur.onsuccess = () => {
-      const c = cur.result;
-      if (c) {
-        for (const row of (c.value as { rows: SampleRow[] }).rows) {
-          cb(row);
-          count++;
-        }
-        c.continue();
-      } else resolve();
+    const store = tx.objectStore(DATA);
+    // String keys sort as :1, :10, :2. Read in numeric order, including legacy recordings.
+    const keys = store.getAllKeys(IDBKeyRange.bound(`${id}:`, `${id}:\uffff`));
+    keys.onsuccess = () => {
+      const index = (key: IDBValidKey) => Number(String(key).slice(id.length + 1));
+      for (const key of keys.result.sort((a, b) => index(a) - index(b))) {
+        const part = store.get(key);
+        part.onsuccess = () => {
+          for (const row of part.result.rows as SampleRow[]) {
+            cb(row);
+            count++;
+          }
+        };
+      }
     };
-    cur.onerror = () => reject(cur.error);
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error);
   });
   return count;
 }
 
-export async function deleteSession(id: string): Promise<void> {
+async function changeFinishedSession(id: string, name?: string): Promise<void> {
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction([META, DATA], 'readwrite');
-    tx.objectStore(META).delete(id);
-    const cur = tx.objectStore(DATA).openCursor(IDBKeyRange.bound(`${id}:`, `${id}:\uffff`));
-    cur.onsuccess = () => {
-      const c = cur.result;
-      if (c) {
-        c.delete();
-        c.continue();
+    const store = tx.objectStore(META);
+    const read = store.get(id) as IDBRequest<SessionMeta | undefined>;
+    read.onsuccess = () => {
+      const meta = read.result;
+      if (!meta || !meta.endedAt) {
+        reject(new Error(meta ? '请先结束录制' : '记录不存在'));
+        return;
+      }
+      if (name === undefined) {
+        store.delete(id);
+        tx.objectStore(DATA).delete(IDBKeyRange.bound(`${id}:`, `${id}:\uffff`));
+      } else {
+        store.put({ ...meta, name });
       }
     };
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
   });
+  changed();
+}
+
+export async function renameSession(id: string, name: string): Promise<void> {
+  if (!name.trim()) throw new Error('记录名称不能为空');
+  await changeFinishedSession(id, name.trim());
+}
+
+export async function deleteSession(id: string): Promise<void> {
+  await changeFinishedSession(id);
 }

@@ -21,11 +21,11 @@ export interface DeviceEvents {
   state: (s: DeviceState) => void;
   log: (e: LogEntry) => void;
   error: (err: Error) => void;
+  measurement: (s: DeviceState) => void; // exactly one validated C3 voltage/current pair
   telemetry: (s: DeviceState) => void; // emitted on every decoded push
   closed: (reason: string) => void;
 }
 
-const TELEMETRY_REGS = new Set([0xc0, 0xc3, 0xc4, 0xd9, 0xda, 0xe2, 0xe3]);
 
 export class DeviceController {
   private parser = new FrameParser();
@@ -35,6 +35,7 @@ export class DeviceController {
     state: new Set(),
     log: new Set(),
     error: new Set(),
+    measurement: new Set(),
     telemetry: new Set(),
     closed: new Set(),
   };
@@ -69,9 +70,25 @@ export class DeviceController {
     return this.state.connected;
   }
 
+  // A local monitor only mirrors decoded readings, never a writable transport.
+  private monitoring = false;
+  get readOnly(): boolean { return this.monitoring; }
+
+  monitor(state: DeviceState, measured: boolean): void {
+    if (this.transport) throw Error('当前已通过其他方式连接');
+    this.monitoring = state.connected;
+    Object.assign(this.state, state);
+    this.emitState();
+    if (measured) {
+      this.emit('measurement', this.state);
+      this.emit('telemetry', this.state);
+    }
+  }
+
   // ---------- lifecycle ----------
 
   async connect(transport: SerialTransport): Promise<DeviceState> {
+    if (this.monitoring) throw Error('请先断开本机只读会话');
     // close any previous transport first (avoids "port already open / device lost" on retries)
     const old = this.transport;
     if (old) {
@@ -92,7 +109,11 @@ export class DeviceController {
       this.emit('error', err instanceof Error ? err : new Error(String(err)));
       throw err;
     }
-    Object.assign(this.state, emptyDeviceState());
+    this.parser = new FrameParser();
+    this.lastGroupTs = 0;
+    this.recoveredOnce = false;
+    this.writeQueue = Promise.resolve();
+    Object.assign(this.state, emptyDeviceState(), {lastSnapshot: undefined, telemetryPeriodMs: undefined});
     this.state.connected = true;
     this.rxSeen = false;
     this.emitState();
@@ -212,6 +233,7 @@ export class DeviceController {
   }
 
   async disconnect(reason = 'user'): Promise<void> {
+    this.monitoring = false;
     try {
       if (this.transport) {
         const tp = this.transport as { rxBytes?: number; rxChunks?: number; readLoops?: number };
@@ -267,7 +289,13 @@ export class DeviceController {
   private onFrame(f: Frame): void {
     if (f.header !== HEADER_RX) return;
     const now = Date.now();
-    if (TELEMETRY_REGS.has(f.reg)) {
+    const measured = f.group === GROUP.READ && f.reg === REG.MEAS && f.len === 12;
+    if (f.reg === REG.MEAS) {
+      if (!measured) return;
+      const { telemetry } = decodeRx(f.reg, f.payload);
+      if (!telemetry || Object.values(telemetry).some(v => !Number.isFinite(v) || v < 0)) return;
+    }
+    if (measured) {
       if (this.lastGroupTs) {
         const since = now - this.lastGroupTs;
         if (since > 0 && since < 3000) {
@@ -281,6 +309,7 @@ export class DeviceController {
     const regHex = f.reg.toString(16).padStart(2, '0');
     this.log('rx', `RX reg=${regHex} len=${f.len}`, frameBytes(f));
     this.applyFrame(f);
+    if (measured) this.emit('measurement', this.state);
     this.emit('telemetry', this.state);
   }
 
@@ -333,6 +362,7 @@ export class DeviceController {
 
   /** Serialize all writes (avoid interleaving partial commands). */
   private async sendFrame(bytes: Uint8Array): Promise<void> {
+    if (this.monitoring) throw Error('本机采样为只读模式');
     const t = this.transport;
     if (!t) throw new Error('not connected');
     this.log('tx', hex(bytes), bytes);

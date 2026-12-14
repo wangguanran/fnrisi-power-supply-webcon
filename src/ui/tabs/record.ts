@@ -1,7 +1,8 @@
 // Record tab: live chart + session sampling controls + session management & export.
 import type { DeviceController } from '../../device/controller';
 import { Sampler, loadSessionRows } from '../../session/sampler';
-import { deleteSession, listSessions, type SessionMeta } from '../../storage/sessions';
+import { deleteSession, listSessions, onSessionsChanged, type SessionMeta } from '../../storage/sessions';
+import { exportPowerRecord } from '../../power/records';
 import { loadChartPrefs, loadSettings, saveChartPrefs, saveSettings } from '../../storage/settings';
 import { download } from '../../storage/export';
 import { fmtClockMs } from '../../ui/format';
@@ -98,7 +99,7 @@ export function initRecordTab(root: HTMLElement, opts: RecordTabOptions): void {
     if (!zoomed.isConnected) $window.append(zoomed);
     zoomed.selected = true;
   });
-  device.on('telemetry', (s) => chart.push(s));
+  device.on('measurement', (s) => chart.push(s));
 
   // --- chart legend: each item is a visibility toggle button; primary-axis series selected independently; config persisted ---
   if (Array.isArray(prefs.visible)) {
@@ -188,6 +189,7 @@ export function initRecordTab(root: HTMLElement, opts: RecordTabOptions): void {
         : t('rec.statusIdle');
   };
   sampler.onStatusChange(renderStatus);
+  device.on('closed', () => { void sampler.stop(); });
 
   on($start, 'click', async () => {
     if (!device.isOpen()) {
@@ -198,7 +200,6 @@ export function initRecordTab(root: HTMLElement, opts: RecordTabOptions): void {
   });
   on($stop, 'click', async () => {
     await sampler.stop();
-    await renderSessions();
   });
 
   let sessionPage = 0;
@@ -213,7 +214,7 @@ export function initRecordTab(root: HTMLElement, opts: RecordTabOptions): void {
     if (!metas.length) {
       $sessions.append(h('div', { class: 'notice' }, t('rec.empty')));
     } else {
-      for (const m of pageMetas) $sessions.append(sessionRow(m, () => renderSessions()));
+      for (const m of pageMetas) $sessions.append(sessionRow(m));
     }
     // pager controls: prev / current page · total · per-page count / jump dropdown / next
     $pager.textContent = '';
@@ -230,15 +231,18 @@ export function initRecordTab(root: HTMLElement, opts: RecordTabOptions): void {
     $pager.append(prev, pageInfo, perPage, h('span', { class: 'page-info' }, t('rec.jump')), jump, next);
   }
 
-  function sessionRow(m: SessionMeta, refresh: () => void): HTMLElement {
+  function sessionRow(m: SessionMeta): HTMLElement {
     const time = new Date(m.createdAt).toLocaleString();
-    const dur = m.endedAt && m.endedAt >= m.createdAt ? fmtClockMs(m.endedAt - m.createdAt) : t('rec.runningLive');
-    const rate = m.samplePeriodMs ? m.samplePeriodMs + 'ms' : t('rec.fastestShort');
+    const dur = m.power ? fmtClockMs(m.power.duration * 1000)
+      : m.endedAt && m.endedAt >= m.createdAt ? fmtClockMs(m.endedAt - m.createdAt) : t('rec.runningLive');
+    const rate = m.power?.origin || (m.samplePeriodMs ? m.samplePeriodMs + 'ms' : t('rec.fastestShort'));
     const sum = h('span', { class: 'notice', style: 'flex:1' },
       `${m.name} · ${time} · ${m.count}${t('rec.pointUnit')} · ${t('rec.smpl')} ${rate} · ${dur}`);
     const exp = h('button', { title: t('rec.exportTitle') }, t('rec.exportCsv'));
     const del = h('button', { class: 'danger' }, t('rec.delete'));
+    del.disabled = exp.disabled = !m.endedAt;
     on(exp, 'click', async () => {
+      if (m.power) return exportPowerRecord(m);
       const rows: (string | number | undefined)[][] = [];
       await loadSessionRows(m.id, (r) =>
         rows.push([new Date(r.ts).toISOString(), r.vin, r.vout, r.iout, r.pout, r.temp, r.ah, r.wh, r.out, r.prot, r.mode]));
@@ -248,11 +252,11 @@ export function initRecordTab(root: HTMLElement, opts: RecordTabOptions): void {
       const ok = await confirmDialog({ title: t('rec.delsess.title'), body: t('rec.delsess.body').replace('{name}', m.name), okText: t('rec.delsess.ok'), danger: true });
       if (!ok) return;
       await deleteSession(m.id);
-      refresh();
     });
     return h('div', { class: 'row', style: 'border-bottom:1px solid var(--border-soft);padding:2px 0' }, sum, exp, del);
   }
 
+  onSessionsChanged(renderSessions);
   renderSessions();
   renderStatus();
 }

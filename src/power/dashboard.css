@@ -1,0 +1,17 @@
+#power-strip, .power-replay {display:flex;flex-wrap:wrap;align-items:center;gap:15px;padding:16px 20px;border:1px solid var(--line);background:var(--panel);border-radius:var(--radius);color:var(--sec);font-size:.875rem}
+#power-strip>div{flex:1 1 auto;min-width:0}
+#power-strip .ps-group, #power-strip .ps-caption{display:grid;gap:4px}
+#power-strip .ps-caption strong{font-size:1rem;color:var(--text)}
+#power-strip .ps-group strong{font:600 clamp(1.08rem,1.6vw,1.4rem) var(--mono);color:var(--text)}
+#power-strip #ps-power{color:var(--mint)}
+#power-strip #ps-current{color:var(--blue)}
+#power-strip .ps-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:end}
+#power-strip button, .power-replay button {color:var(--mint);background:var(--active);border:1px solid var(--mint)}
+.power-replay{justify-content:space-between;overflow-wrap:anywhere}
+.power-replay[hidden]{display:none}
+#connect-note{font-size:.875rem;color:var(--gold);padding:10px 14px;overflow-wrap:anywhere;background:var(--tray);border:1px solid var(--line);border-radius:9px}
+#connect-note:empty{display:none}
+@media(max-width:720px){#power-strip{gap:12px;padding:14px}#power-strip .ps-actions,#power-strip .ps-caption{flex-basis:100%;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap}}
+
+
+.read-only-panel {opacity:.64}

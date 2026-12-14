@@ -1,5 +1,8 @@
 // App entry: wires theme, connection, dashboard, output controls and log.
 import './style.css';
+import './console.css';
+import { initPower } from './power/dashboard';
+import { localMonitor } from './power/monitor';
 import { createApi } from './api/facade';
 import { DeviceController } from './device/controller';
 import { initRecordTab } from './ui/tabs/record';
@@ -29,6 +32,11 @@ const state = device.getState();
 
 // Full-capability automation API for console / scripts (see docs/API.md)
 window.dps150 = createApi(device);
+window.dps150.disconnect = async () => {
+  await monitor.stop();
+  await device.disconnect();
+  setConnectedUi(false);
+};
 
 // ---------- elements ----------
 const $btnConnect = $('#btn-connect') as HTMLButtonElement;
@@ -69,9 +77,21 @@ const $chkTx = dbgWin.querySelector('#chk-logtx') as HTMLInputElement;
 const $chkScroll = dbgWin.querySelector('#chk-logscroll') as HTMLInputElement;
 
 const transportPrefs = loadTransportPrefs();
-$selTransport.value = transportPrefs.mode;
+const localAvailable = location.origin === 'http://127.0.0.1:4188';
+const connectionNote = h('div', {id:'connect-note', role:'status'});
+$('.topbar').after(connectionNote);
+if (!localAvailable) $selTransport.querySelector('option[value="local"]')?.remove();
+$selTransport.value = localAvailable && !new URLSearchParams(location.search).has('proxy') ?
+  'local' : transportPrefs.mode === 'local' ? 'usb' : transportPrefs.mode;
+function explainMode() {
+  const local = $selTransport.value === 'local';
+  $selBaud.hidden = local;
+  connectionNote.textContent = local ?
+    '本机只读采样与 MCP 共享数据。连接期间设备面板会锁定，断开后恢复。切到 USB 直连可手动控制。' : '';
+}
+explainMode();
 $inProxy.value = transportPrefs.wsUrl;
-$inProxy.hidden = transportPrefs.mode !== 'ws';
+$inProxy.hidden = $selTransport.value !== 'ws';
 
 // ---------- meters (rows by importance: actual output / setpoint / aux) ----------
 const meterEls: Record<string, { val: HTMLElement; unit?: HTMLElement }> = {};
@@ -280,10 +300,17 @@ function refreshOutButton(): void {
 function setConnectedUi(on: boolean): void {
   $btnConnect.disabled = on;
   $btnDisconnect.disabled = !on;
-  $btnOut.disabled = !on;
-  $btnSet.disabled = !on;
+  $selTransport.disabled = on;
+  $inProxy.disabled = on;
+  const readOnly = on && $selTransport.value === 'local';
+  $btnOut.disabled = !on || readOnly;
+  $btnSet.disabled = !on || readOnly;
   $selBaud.disabled = on;
-  $btnLock.disabled = !on;
+  $btnLock.disabled = !on || readOnly;
+  for (const element of document.querySelectorAll<HTMLElement>('.set-panel, #preset-quick, #tab-preset, #tab-protect, #tab-sequence, #tab-scan, #tab-script')) {
+    element.inert=readOnly;
+    element.classList.toggle('read-only-panel', readOnly);
+  }
   paintLock();
   refreshOutButton();
 }
@@ -344,9 +371,17 @@ on($btnConnect, 'click', async () => {
     return;
   }
   uiGate.beginConnecting();
-  setConnectedUi(false);
+  const mode = $selTransport.value;
+  let connected = false;
+  explainMode();
+  $btnConnect.disabled = $selTransport.disabled = true;
   try {
-    if (!webSerialSupported()) {
+    if (mode === 'local') {
+      await monitor.connect();
+      connected = true;
+      return;
+    }
+    if (mode === 'usb' && !webSerialSupported()) {
       await confirmDialog({
         title: t('log.noWebSerial.title'),
         body: t('log.noWebSerial.body'),
@@ -365,14 +400,16 @@ on($btnConnect, 'click', async () => {
       const t = new WebSerialTransport(port, baud);
       await device.connect(t);
     }
-    setConnectedUi(true);
+    panelLocked = true;
     await device.refreshSnapshot();
-    await device.refreshSnapshot();
+    connected = true;
   } catch (err) {
+    connectionNote.textContent = (err as Error).message;
+    if (mode === 'local') await monitor.stop().catch(()=>undefined);
     appendLog('error', t('log.connectFailed').replace('{e}', (err as Error).message));
     await device.disconnect('connect-failed').catch(() => undefined);
-    setConnectedUi(false);
   } finally {
+    setConnectedUi(connected);
     uiGate.endConnecting();
   }
 });
@@ -382,6 +419,11 @@ on($btnDisconnect, 'click', async () => {
     appendLog('info', t('log.stopAutoFirst').replace('{label}', uiGate.current().label ?? ''));
     uiGate.requestStop();
     await new Promise((r) => setTimeout(r, 400));
+  }
+  $btnDisconnect.disabled = true;
+  if ($selTransport.value === 'local') {
+    try { await monitor.stop(); explainMode(); }
+    catch { connectionNote.textContent='本机服务不可达，请检查设备是否已释放'; }
   }
   await device.disconnect();
   setConnectedUi(false);
@@ -503,22 +545,12 @@ on($('#btn-logclear'), 'click', () => {
 
 // connection transport switch
 on($selTransport, 'change', () => {
+  explainMode();
   $inProxy.hidden = $selTransport.value !== 'ws';
-  saveTransportPrefs({ mode: $selTransport.value as 'usb' | 'ws', wsUrl: $inProxy.value.trim() || 'ws://127.0.0.1:8787' });
+  saveTransportPrefs({ mode: $selTransport.value as 'usb' | 'ws' | 'local', wsUrl: $inProxy.value.trim() || 'ws://127.0.0.1:8787' });
 });
 on($inProxy, 'change', () => {
-  saveTransportPrefs({ mode: $selTransport.value as 'usb' | 'ws', wsUrl: $inProxy.value.trim() });
-});
-
-// ---------- tabs (only dashboard active in MVP) ----------
-on($('#tabs'), 'click', (e) => {
-  const btn = (e.target as HTMLElement).closest('button[data-tab]') as HTMLButtonElement | null;
-  if (!btn || btn.disabled) return;
-  document.querySelectorAll('button[data-tab]').forEach((b) => b.classList.toggle('active', b === btn));
-  const name = btn.dataset.tab!;
-  for (const sec of document.querySelectorAll<HTMLElement>('section.tabpage')) sec.hidden = true;
-  const target = document.getElementById(`tab-${name}`);
-  if (target) target.hidden = false;
+  saveTransportPrefs({ mode: $selTransport.value as 'usb' | 'ws' | 'local', wsUrl: $inProxy.value.trim() });
 });
 
 // ---------- tab content modules ----------
@@ -563,6 +595,13 @@ for (const [label, fn] of tabInits) {
   }
 }
 
+
+const power = initPower(device);
+const monitor = localMonitor(device,power,message=>{
+  setConnectedUi(false);
+  appendLog('warn',message);
+  connectionNote.textContent=message;
+});
 
 // ---------- output control: step / common steps / virtual keypad ----------
 const $decV = $('#dec-v') as HTMLButtonElement;
@@ -704,7 +743,7 @@ window.addEventListener('beforeunload', () => {
 
 // Disable manual buttons while busy (tied to the activity-gate state)
 const refreshBusy = (): void => {
-  const conn = device.isOpen();
+  const conn = device.isOpen() && !device.readOnly;
   const busy = !uiGate.canManual();
   $btnSet.disabled = busy || !conn;
   $btnOut.disabled = busy || !conn;

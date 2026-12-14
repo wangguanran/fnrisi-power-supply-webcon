@@ -1,5 +1,7 @@
 # FNIRSI DPS-150 Web Console
 
+> [Local DPS-150P console, power analysis and read-only MCP](docs/zh/LOCAL.md) · The local monitor is optional. The Web Serial mode below still runs in the browser.
+
 A pure-frontend web console for the **FNIRSI DPS-150 / DPS-150P** programmable DC power supply. Built for Chromium-based browsers that support [Web Serial](https://developer.chrome.com/articles/serial/) — no backend, no native install. Open the page and drive the device from a browser.
 
 > **非官方 / Non-official project.** FNIRSI is a registered trademark of Shenzhen FNIRSI Technology Co., Ltd. This project is an independent, community-built tool based on publicly available community information. It is not affiliated with or endorsed by the manufacturer, and accuracy/reliability is not guaranteed. **Use at your own risk.**

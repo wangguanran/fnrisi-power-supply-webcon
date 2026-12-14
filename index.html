@@ -3,16 +3,21 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>DPS-150 Web Console</title>
-    <link rel="icon" href="data:," />
+    <title>FNIRSI DPS-150P · 电源控制台</title>
+    <link rel="icon" type="image/svg+xml" href="/logo.svg" />
   </head>
   <body>
     <div id="app">
       <div class="topbar">
-        <div class="brand">FNIRSI <span id="brand-model" data-i18n="brand.model">Power Supply</span> Web Console</div>
+        <div class="brand">
+          <img src="/logo.svg" width="34" height="34" alt="" />
+          <b>FNIRSI</b>
+          <span id="brand-model" data-i18n="brand.model">Power Supply</span>
+        </div>
         <div class="spacer"></div>
         <select id="sel-transport" title="连接方式">
           <option value="usb" data-i18n="conn.usb">USB(WebSerial)</option>
+          <option value="local" data-i18n="conn.local">本机采样 · 只读</option>
           <option value="ws" data-i18n="conn.ws">代理(ws 桥)</option>
         </select>
         <input type="text" id="in-proxy" value="ws://127.0.0.1:8787" style="width:210px;font-family:ui-monospace,monospace" title="本地串口桥地址" hidden />
@@ -28,9 +33,11 @@
         <button id="btn-lock" disabled data-i18n-title="conn.lock.title">🔒</button>
       </div>
 
-
-      <nav class="tabs" id="tabs">
-        <button data-tab="meter" class="active" data-i18n="tab.meter">仪表</button>
+      <nav class="tabs" id="tabs" aria-label="页面">
+        <button data-tab="meter" class="active" data-i18n="tab.meter">仪表盘</button>
+        <button data-tab="analysis" data-i18n="tab.analysis">功耗分析</button>
+        <button data-tab="mcp" data-i18n="tab.mcp">MCP</button>
+        <button data-tab="records" data-i18n="tab.records">记录</button>
         <button data-tab="preset" data-i18n="tab.preset">预设</button>
         <button data-tab="sequence" data-i18n="tab.sequence">序列</button>
         <button data-tab="scan" data-i18n="tab.scan">扫描</button>
@@ -60,28 +67,28 @@
               </div>
               <div class="out-grid">
                 <div class="out-group" id="grp-v">
-                  <div class="og-title" data-i18n="set.voltage">电压 <span class="og-unit">V</span></div>
+                  <label class="og-title" for="in-v" data-i18n="set.voltage">电压 <span class="og-unit">V</span></label>
                   <div class="og-edit">
                     <button type="button" class="stepper" id="dec-v" title="按步进减小">−</button>
                     <input type="text" id="in-v" inputmode="decimal" autocomplete="off" spellcheck="false" value="0.5" />
                     <button type="button" class="stepper" id="inc-v" title="按步进增大">+</button>
                   </div>
                   <div class="og-steps">
-                    <span class="os-lbl" data-i18n="set.step">步进</span>
+                    <label class="os-lbl" for="step-v" data-i18n="set.step">步进</label>
                     <input type="number" id="step-v" step="any" min="0" value="0.1" title="自定义步进" />
                     <span class="os-chips" id="chips-v"></span>
                   </div>
                   <div class="og-hint" id="hint-v"></div>
                 </div>
                 <div class="out-group" id="grp-a">
-                  <div class="og-title" data-i18n="set.current">电流 <span class="og-unit">A</span></div>
+                  <label class="og-title" for="in-a" data-i18n="set.current">电流 <span class="og-unit">A</span></label>
                   <div class="og-edit">
                     <button type="button" class="stepper" id="dec-a" title="按步进减小">−</button>
                     <input type="text" id="in-a" inputmode="decimal" autocomplete="off" spellcheck="false" value="0.05" />
                     <button type="button" class="stepper" id="inc-a" title="按步进增大">+</button>
                   </div>
                   <div class="og-steps">
-                    <span class="os-lbl" data-i18n="set.step">步进</span>
+                    <label class="os-lbl" for="step-a" data-i18n="set.step">步进</label>
                     <input type="number" id="step-a" step="any" min="0" value="0.01" title="自定义步进" />
                     <span class="os-chips" id="chips-a"></span>
                   </div>
@@ -99,8 +106,12 @@
             </div>
           </div>
         </div>
+        <div id="power-strip"></div>
         <div id="curve-area"></div>
       </section>
+      <section class="panel tabpage" id="tab-analysis" hidden></section>
+      <section class="panel tabpage" id="tab-mcp" hidden></section>
+      <section class="panel tabpage" id="tab-records" hidden></section>
       <section class="panel tabpage" id="tab-preset" hidden>
         <h2>预设 M1–M6</h2>
       </section>

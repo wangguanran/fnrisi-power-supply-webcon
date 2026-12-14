@@ -89,7 +89,7 @@ export class Sampler {
     this.lastTs = 0;
     this.capWarned = false;
     this.status = { running: true, sessionId: rec.id, count: 0, startedAt: Date.now(), dropped: 0 };
-    this.unsub = this.device.on('telemetry', (s) => this.onTelemetry(s));
+    this.unsub = this.device.on('measurement', (s) => this.onTelemetry(s));
     this.emit();
   }
 

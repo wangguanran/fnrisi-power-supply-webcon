@@ -1,5 +1,8 @@
 # FNIRSI DPS-150 Web Console
 
+> **本机版** · [Mac 启动、功耗分析、MCP 和实机验证](LOCAL.md)
+> 选择本机只读采样，可让控制台和 MCP 共享一台电源。以下介绍原项目的 USB 直连模式。
+
 面向 **FNIRSI DPS-150 / DPS-150P** 数控电源的**纯前端** Web 上位机。基于支持 [Web Serial](https://developer.chrome.com/articles/serial/) 的 Chromium 系浏览器——无需后端、无需安装,打开页面即可驱动设备。
 
 > **非官方项目。** FNIRSI 为深圳市菲尼瑞斯科技有限公司注册商标。本项目为独立社区工具,基于公开社区资料实现,与厂家无隶属关系、未经授权,准确性与可靠性不作保证。**使用请自担风险。**

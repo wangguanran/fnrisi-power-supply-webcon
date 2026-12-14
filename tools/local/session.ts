@@ -1,0 +1,84 @@
+import type { DeviceState } from '../../src/protocol/types';
+import type { PowerPoint } from '../../src/power/stats';
+import type { PowerSource } from '../../src/power/tools';
+import { randomUUID } from 'node:crypto';
+import { capture } from './device';
+import { findPort } from './port';
+
+export class LocalSession {
+  private task?: Promise<void>;
+  private abort?: AbortController;
+  private state?: DeviceState;
+  private points: PowerPoint[] = [];
+  private updatedAt = 0;
+  private error = '';
+  private id = '';
+  private opening = false;
+  private source = '尚未采集';
+
+  constructor(private readonly log: (message: string) => void = console.error) {}
+
+  snapshot(): PowerSource {
+    return {source: this.source, points: this.points, live: Boolean(this.state?.connected && this.task), updatedAt: this.updatedAt};
+  }
+  status() {
+    const {live, source, updatedAt} = this.snapshot();
+    return {id: this.id, opening: this.opening, live, source, count:this.points.length, updatedAt, error:this.error};
+  }
+  read(id: string, offset: number) {
+    const start = id === this.id && offset <= this.points.length ? offset : 0;
+    const state = this.state && { ...this.state, lastSnapshot: undefined };
+    return {...this.status(), state, start, lastTime: this.points.at(-1)?.t, points:this.points.slice(start, start+5000)};
+  }
+  async start() {
+    if (this.task || this.opening) throw Error('已有采集会话');
+    this.opening = true;
+    this.error = '';
+    const abort = this.abort = new AbortController();
+    try {
+      const port = await findPort(process.env.DPS_PORT);
+      if (abort.signal.aborted) throw Error('连接取消');
+      let ready = false;
+      const confirm = (state: DeviceState) => {
+        if (!state.connected) return;
+        this.points = [];
+        this.id = randomUUID();
+        this.source = (state.info.modelName ?? 'DPS-150') + ' · 本机 USB · '+new Date().toLocaleString('zh-CN',{hour12:false});
+        this.updatedAt = 0;
+        ready = true;
+        this.opening = false;
+      };
+      this.task = capture({
+        port, baud: Number(process.env.DPS_BAUD ?? 115200), signal: abort.signal, log:this.log,
+        onState: state => {
+          if (!ready) confirm(state);
+          if (ready) this.state = state;
+        },
+        onPoint: point => {
+          if (!ready) return;
+          this.updatedAt = Date.now();
+          this.points.push(point);
+          if (this.points.length >= 200000) {
+            this.error = '已达到本机采集上限 200000 点，记录已保留，请导出';
+            abort.abort();
+          }
+        },
+      }).catch(e => {
+        this.error = e instanceof Error ? e.message : '采集失败';
+        this.log(this.error);
+      }).finally(() => {
+        this.opening = false;
+        this.task = undefined;
+        if (this.state) this.state.connected = false;
+      });
+    } catch (e) {
+      this.opening = false;
+      this.error = (e as Error).message;
+      throw e;
+    }
+  }
+  async stop() {
+    this.abort?.abort();
+    await this.task;
+  }
+}

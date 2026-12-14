@@ -11,10 +11,17 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "e2e": "vite build && node e2e/run.cjs"
+    "e2e": "vite build && node e2e/run.cjs",
+    "console": "tsx tools/local/server.ts",
+    "capture": "tsx tools/local/probe.ts",
+    "mcp": "tsx tools/local/stdio.ts",
+    "check:local": "tsc --noEmit -p tools/local/tsconfig.json",
+    "verify": "tsx tools/local/verify.ts"
   },
   "devDependencies": {
+    "@types/node": "^22.20.8",
     "@types/w3c-web-serial": "^1.0.8",
+    "fake-indexeddb": "^6.2.9",
     "playwright": "^1.62.1",
     "typescript": "^5.5.4",
     "vite": "^6.0.7",
@@ -22,6 +29,9 @@
     "ws": "^8.21.3"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "serialport": "^13.0.0",
+    "tsx": "^4.23.16",
     "uplot": "^1.6.32"
   }
 }
