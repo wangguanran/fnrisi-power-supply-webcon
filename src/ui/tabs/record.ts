@@ -182,13 +182,18 @@ export function initRecordTab(root: HTMLElement, opts: RecordTabOptions): void {
     $start.disabled = st.running;
     $stop.disabled = !st.running;
     $period.disabled = st.running;
-    $status.textContent = st.running
+    $status.textContent = st.error ?? (st.running
       ? `${t('rec.statusRecording')} ${st.sessionId} · ${st.count}${t('rec.pointUnit')}(${t('rec.throttledDropped')} ${st.dropped})`
       : st.count
         ? `${t('rec.statusStopped')} ${st.count}${t('rec.pointUnit')}`
-        : t('rec.statusIdle');
+        : t('rec.statusIdle'));
   };
   sampler.onStatusChange(renderStatus);
+  window.addEventListener('pagehide', () => { void sampler.stop(); });
+  window.addEventListener('beforeunload', () => { void sampler.stop(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) sampler.checkpoint();
+  });
   device.on('closed', () => { void sampler.stop(); });
 
   on($start, 'click', async () => {
@@ -196,7 +201,8 @@ export function initRecordTab(root: HTMLElement, opts: RecordTabOptions): void {
       await confirmDialog({ title: t('rec.noconn.title'), body: t('rec.noconn.body'), okText: t('rec.noconn.ok') });
       return;
     }
-    await sampler.start();
+    try { await sampler.start(); }
+    catch (err) { $status.textContent = '无法开始录制 · ' + String(err); }
   });
   on($stop, 'click', async () => {
     await sampler.stop();

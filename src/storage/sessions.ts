@@ -88,9 +88,13 @@ export async function getSessionMeta(id: string): Promise<SessionMeta | null> {
 
 export interface SessionRecorder {
   append(rows: SampleRow[]): Promise<void>;
+  checkpoint(): Promise<void>;
   finish(): Promise<void>;
   readonly id: string;
 }
+
+const active = new Set<string>();
+export function isRecordingHere(id: string): boolean { return active.has(id); }
 
 export async function startSession(
   meta: Omit<SessionMeta, 'id' | 'createdAt' | 'count'> & { id?: string },
@@ -104,68 +108,83 @@ export async function startSession(
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
+  active.add(id);
   changed();
-  let chunk: SampleRow[] = [];
-  let chunksStored = 0;
+  const batch = 64;
+  let tail: SampleRow[] = [];
+  let block = 0, written = 0;
+  let closing: Promise<void> | undefined;
 
-  const flush = async (): Promise<void> => {
-    if (chunk.length === 0) return;
-    const rows = chunk;
-    chunk = [];
-    const chunkId = `${id}:${chunksStored++}`;
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(DATA, 'readwrite');
-      tx.objectStore(DATA).put({ chunkId, id, rows });
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+  // Write the current short tail and its count atomically. IndexedDB captures each
+  // put synchronously, so even pagehide can enqueue the last rows before yielding.
+  function checkpoint(final = false): Promise<void> {
+    const count = block * batch + tail.length;
+    if (!final && count === written) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction([META, DATA], 'readwrite');
+      tx.oncomplete = () => {
+        // Keep uncommitted data available for retry on failure. Concurrent
+        // checkpoints on this store complete in transaction order.
+        const next = Math.floor(count / batch);
+        tail = tail.slice((next - block) * batch);
+        block = next;
+        written = count;
+        resolve();
+      };
+      tx.onabort = () => reject(tx.error);
+      for (let i = 0; i < tail.length; i += batch) {
+        const chunkId = `${id}:${block + i / batch}`;
+        tx.objectStore(DATA).put({ chunkId, id, rows: tail.slice(i, i + batch) });
+      }
+      tx.objectStore(META).put({ ...full, count, endedAt: final ? Date.now() : undefined });
     });
-  };
+  }
 
   return {
     id,
-    async append(rows: SampleRow[]): Promise<void> {
-      for (const row of rows) {
-        chunk.push(row);
-        if (chunk.length >= CHUNK) await flush();
-      }
+    async append(rows) {
+      if (closing) throw new Error('本次录制已结束');
+      for (const row of rows) tail.push(row);
+      if (!written || tail.length >= batch) await checkpoint();
     },
-    async finish(): Promise<void> {
-      await flush();
-      // count stored rows
-      let count = 0;
-      await new Promise<void>((resolve, reject) => {
-        const dtx = db.transaction(DATA, 'readonly');
-        const cur = dtx.objectStore(DATA).openCursor(IDBKeyRange.bound(`${id}:`, `${id}:\uffff`));
-        cur.onsuccess = () => {
-          const c = cur.result;
-          if (c) {
-            count += (c.value as { rows: SampleRow[] }).rows.length;
-            c.continue();
-          } else resolve();
-        };
-        cur.onerror = () => reject(cur.error);
+    checkpoint: () => closing ?? checkpoint(),
+    finish() {
+      return closing ??= checkpoint(true).finally(() => {
+        active.delete(id);
+        changed();
       });
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(META, 'readwrite');
-        tx.objectStore(META).put({ ...full, count, endedAt: Date.now() });
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-      changed();
     },
   };
+}
+
+/** Preserve the original if another page may still be appending. Never infer
+ * ownership from timestamps because background tabs may be suspended. */
+export async function recoverSession(meta: SessionMeta): Promise<SessionMeta> {
+  if (meta.endedAt || active.has(meta.id)) throw new Error('只能恢复未正常结束的记录');
+  const rows: SampleRow[] = [];
+  await loadSessionRows(meta.id, row => rows.push(row));
+  if (!rows.length) throw new Error('未找到已保存的采样点');
+  return saveCompleted({
+    ...meta, id: crypto.randomUUID(), name: meta.name + ' · 恢复副本',
+    endedAt: Math.max(meta.createdAt, rows[rows.length - 1].ts), count: rows.length,
+  }, rows);
 }
 
 /** Import a completed capture atomically, so a failed import leaves no partial session. */
 export async function savePowerSession(
   name: string, power: NonNullable<SessionMeta['power']>, rows: SampleRow[],
 ): Promise<SessionMeta> {
-  const db = await openDb();
   const id = crypto.randomUUID();
   const createdAt = Date.now();
   const meta: SessionMeta = {
     id, name, power, createdAt, endedAt: createdAt, count: rows.length, samplePeriodMs: 0,
   };
+  return saveCompleted(meta, rows);
+}
+
+async function saveCompleted(meta: SessionMeta, rows: SampleRow[]): Promise<SessionMeta> {
+  const db = await openDb();
+  const id = meta.id;
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction([META, DATA], 'readwrite');
     tx.oncomplete = () => resolve();

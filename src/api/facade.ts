@@ -5,6 +5,7 @@
 
 import type { DeviceController, LogEntry } from '../device/controller';
 import type { DeviceState } from '../protocol/types';
+import { WebSerialTransport } from '../serial/transport';
 
 export type ProtectionKind = 'ovp' | 'ocp' | 'opp' | 'otp' | 'lvp';
 
@@ -59,7 +60,6 @@ export function createApi(device: DeviceController): Dps150Api {
       return device.getState();
     },
     async connect(): Promise<DeviceState> {
-      const { WebSerialTransport } = await import('../serial/transport');
       if (!('serial' in navigator)) throw new Error('Web Serial API unavailable (need Chromium + https/localhost)');
       const port = await navigator.serial.requestPort();
       return device.connect(new WebSerialTransport(port, device.baudRate));

@@ -1,5 +1,5 @@
 import { q } from '../ui/dom';
-import { fmtClock } from '../ui/format';
+import { fmtClock, fmtScaled } from '../ui/format';
 import type { PowerContext } from './context';
 import { summarize, type PowerPoint, type PowerSummary } from './stats';
 import { gapThreshold } from './tools';
@@ -57,16 +57,23 @@ function renderPlot(el: HTMLElement, points: readonly PowerPoint[], metric: Metr
     min = Math.min(min, read(point));
     max = Math.max(max, read(point));
   }
-  const pad = Math.max((max - min) * 0.09, metric === 'v' ? 0.0005 : 0.005);
+  // One unit for the entire axis, including zero. Keep the raw units for
+  // positioning the curve, selection and mean line.
+  const axisUnit = fmtScaled(max, unit, 3)[1];
+  const scale = axisUnit === unit ? 1 : 1000;
+  const basePad = metric === 'v' ? 0.0005 : 0.005;
+  const pad = Math.max((max - min) * 0.09, max ? Math.min(basePad, max * 0.03) : basePad);
   min = Math.max(0, min - pad);
   max += pad;
   const y = (n: number) => top + (bottom - top) * (max - n) / (max - min);
-  const tick = Math.min(5, Math.max(0, Math.ceil(-Math.log10((max - min) / 5))));
+  const tick = Math.max(0, 1 + Math.ceil(-Math.log10(scale * (max - min) / 5)));
   const steps = Math.max(1, Math.min(10, Math.floor((right - left) / (last > 3600 ? 104 : 82))));
   let grid = '';
   for (let i = 0; i <= 5; i++) {
     const val = min + (max - min) * i / 5;
-    grid += `<path d="M${left} ${y(val)}H${right}"/><text x="${left - 9}" y="${y(val) + 4}">${val.toFixed(tick)}</text>`;
+    const value = val * scale;
+    const text = tick > 5 && value ? value.toExponential(2) : value.toFixed(Math.min(5, tick));
+    grid += `<path d="M${left} ${y(val)}H${right}"/><text x="${left - 9}" y="${y(val) + 4}">${text}</text>`;
   }
   for (let i = 0; i <= steps; i++) {
     const t = first + (last - first) * i / steps;
@@ -76,7 +83,7 @@ function renderPlot(el: HTMLElement, points: readonly PowerPoint[], metric: Metr
   const curve = path(points, x, p => y(read(p)));
   el.innerHTML = `<svg width="100%" height="100%" role="img" aria-label="${label}曲线">
     <defs><linearGradient id="pa-fill" x1="0" x2="0" y1="0" y2="1"><stop stop-color="currentColor" stop-opacity=".26"/><stop offset="1" stop-color="currentColor" stop-opacity=".01"/></linearGradient></defs>
-    <g class="pa-grid">${grid}<text x="${left - 9}" y="13">${unit}</text></g>
+    <g class="pa-grid">${grid}<text x="${left - 9}" y="13">${axisUnit}</text></g>
     <path d="${curve}V${bottom}H${left}Z" fill="url(#pa-fill)"/>
     <path d="${curve}" stroke="currentColor" fill="none" stroke-linejoin="round" stroke-width="1.75"/>
     <g class="pa-selection" fill="currentColor"></g></svg>`;
@@ -120,6 +127,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
         <aside class="pa-card">
           <div class="pa-head"><h2>区间统计</h2><span class="spacer"></span><span class="pa-tag"></span></div>
           <div class="pa-stats"></div>
+          <div class="pa-noise" hidden>电流接近零，读数可能包含底噪。</div>
           <div class="pa-warning" hidden>选区内有较长采样间隔。统计包含间隙内的插值估计，可在 MCP 中按采样段查看。</div>
           <details><summary>时间加权平均的计算方法</summary>每个采样点用电压乘电流得到功率。将相邻两点的平均功率乘以时间差并求和，再除以选区时长。边界按线性插值计算，较长的采样间隔可能遗漏变化。</details>
         </aside>
@@ -127,7 +135,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
       <section class="pa-card">
         <div class="pa-head"><h2>采样明细</h2><span class="pa-count"></span><span class="spacer"></span>
           <button data-do="save">保存选区到记录</button></div>
-        <div class="pa-scroll"><table><thead><tr><th>时间 (s)</th><th>电压 (V)</th><th>电流 (mA)</th><th>功率 (mW)</th></tr></thead><tbody></tbody></table></div>
+        <div class="pa-scroll"><table><thead><tr><th>时间 (s)</th><th>电压 (V)</th><th>电流</th><th>功率</th></tr></thead><tbody></tbody></table></div>
       </section>
     </div><div class="pa-note" role="status"></div>`;
 
@@ -186,11 +194,13 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     });
     get('[data-do=exact]').textContent = clock(s.start_s) + ' – ' + clock(s.end_s);
     get('.pa-tag').textContent = range ? '选定区间' : '全程';
-    get('.pa-legend').textContent = `均值 ${s[channel.avg].toFixed(metric === 'v' ? 4 : 2)} ${channel.unit}`;
-    const rows = [['平均电流', s.average_current_ma.toFixed(3), 'mA'], ['平均电压', s.average_voltage_v.toFixed(4), 'V'],
-      ['峰值功率', s.peak_power_mw.toFixed(2), 'mW'], ['最低功率', s.min_power_mw.toFixed(2), 'mW'],
-      ['累计能量', s.energy_mwh.toFixed(4), 'mWh'], ['累计电量', s.charge_mah.toFixed(4), 'mAh']];
-    get('.pa-stats').innerHTML = `<div>平均功率<div class="pa-avg">${s.average_power_mw.toFixed(2)}<small>mW</small></div>
+    get('.pa-legend').textContent = '均值 ' + fmtScaled(s[channel.avg], channel.unit, metric === 'v' ? 4 : 2).join(' ');
+    const [power, powerUnit] = fmtScaled(s.average_power_mw, 'mW', 2);
+    const rows = [['平均电流', ...fmtScaled(s.average_current_ma, 'mA', 3)], ['平均电压', s.average_voltage_v.toFixed(4), 'V'],
+      ['峰值功率', ...fmtScaled(s.peak_power_mw, 'mW', 2)], ['最低功率', ...fmtScaled(s.min_power_mw, 'mW', 2)],
+      ['累计能量', ...fmtScaled(s.energy_mwh, 'mWh', 4)], ['累计电量', ...fmtScaled(s.charge_mah, 'mAh', 4)]];
+    get('.pa-noise').hidden = !(s.average_current_ma > 0 && s.average_current_ma < 0.01);
+    get('.pa-stats').innerHTML = `<div>平均功率<div class="pa-avg">${power}<small>${powerUnit}</small></div>
       时长 ${clock(s.duration_s)} · 时间加权</div>
       <dl>${rows.map(([key, value, unit]) => `<dt>${key}</dt><dd>${value}</dd><dd>${unit}</dd>`).join('')}</dl>`;
     // Freeze the time axis while moving the handles on a live recording.
@@ -202,7 +212,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
       const p = points[i];
       if (p.t < s.start_s) break;
       if (p.t > s.end_s) continue;
-      readings.push(`<tr><td>${p.t.toFixed(3)}</td><td>${p.v.toFixed(4)}</td><td>${p.ma.toFixed(3)}</td><td>${(p.v * p.ma).toFixed(3)}</td></tr>`);
+      readings.push(`<tr><td>${p.t.toFixed(3)}</td><td>${p.v.toFixed(4)}</td><td>${fmtScaled(p.ma, 'mA', 3).join(' ')}</td><td>${fmtScaled(p.v * p.ma, 'mW', 3).join(' ')}</td></tr>`);
     }
     get('.pa-count').textContent = `${s.sample_count} 个原始点${s.sample_count > 6 ? ' · 仅列最后 6 个' : ''} · 最大采样间隔 ${s.max_gap_s.toFixed(3)} s`;
     get('tbody').innerHTML = readings.reverse().join('') || '<tr><td colspan="4">选区位于两个采样点之间，统计使用插值。</td></tr>';
@@ -291,7 +301,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     probe.hidden = false;
     probe.style.left = px + 'px';
     probe.classList.toggle('pa-flip', px > graph.clientWidth / 2);
-    get('.pa-probe span').textContent = `${clock(point.t)} · ${channel.read(point).toFixed(metric === 'v' ? 4 : 3)} ${channel.unit}`;
+    get('.pa-probe span').textContent = `${clock(point.t)} · ${fmtScaled(channel.read(point), channel.unit, metric === 'v' ? 4 : 3).join(' ')}`;
   };
   graph.onpointerleave = () => { probe.hidden = true; };
   graph.onpointerup = graph.onpointercancel = graph.onlostpointercapture = e => {

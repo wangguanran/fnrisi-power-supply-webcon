@@ -14,4 +14,8 @@
 @media(max-width:720px){#power-strip{gap:12px;padding:14px}#power-strip .ps-actions,#power-strip .ps-caption{flex-basis:100%;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap}}
 
 
-.read-only-panel {opacity:.64}
+.read-only-panel:not(.set-panel) { opacity: .64; }
+/* In monitor mode show the hardware setpoints, never the manual editor's draft. */
+.set-panel.read-only-panel :is(.out-grid, .out-actions, #btn-out, #kbd-toggle) { display: none; }
+.set-panel.read-only-panel #out-setline .ogs-value { font-size: 1.5rem; }
+.set-panel.read-only-panel .out-run-info { line-height: 1.6; }

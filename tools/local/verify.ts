@@ -7,9 +7,9 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import type { PowerPoint } from '../../src/power/stats';
 
 const origin='http://127.0.0.1:4188';
-async function api(route:string,command=false) {
+async function api(route:string,command=false,sessionId="") {
   const result = await fetch(origin+'/api/'+route,{
-    method:command?'POST':'GET', headers:{Origin:origin,'X-DPS-Monitor':'1'},redirect:'error',signal:AbortSignal.timeout(10000),
+    method:command?'POST':'GET', headers:{Origin:origin,'X-DPS-Monitor':'1','X-DPS-Session':sessionId},redirect:'error',signal:AbortSignal.timeout(10000),
   });
   const data = await result.json();
   if (!result.ok) throw Error(data.error);
@@ -24,7 +24,7 @@ const hardware = process.argv.includes('--hardware');
 const samples = [[0,10],[1,20],[4,40]].map(([time_s,current_ma])=>({time_s,voltage_v:4,current_ma}));
 const client = new Client({name:'dps-local-verify',version:'1.0'});
 const pipe = new Client({name:'dps-stdio-verify',version:'1.0'});
-let owned = false;
+let owned = '';
 try {
   await client.connect(new StreamableHTTPClientTransport(new URL(origin+'/mcp')));
   await pipe.connect(new StdioClientTransport({command:process.execPath,args:['--import','tsx','tools/local/stdio.ts']}));
@@ -49,7 +49,7 @@ try {
   console.log('PASS cross-origin connection rejected');
   if (hardware) {
     // Never disconnect a session started by the user.
-    if (!state.live && !state.opening) { await api('connect',true); owned=true; }
+    if (!state.live && !state.opening) { const started=await api('connect',true); owned=started.pendingId || started.id; }
     for(let n=0;n<75;n++) {
       const data=await api('status');
       if (data.error) throw Error(data.error);
@@ -61,7 +61,7 @@ try {
     const read=await api('read?id='+status.id+'&offset='+Math.max(0,status.count-40));
     const rows: PowerPoint[]=read.points;
     assert.ok(read.id===status.id && rows.length>=20);
-    const args={start_s:rows[0].t,end_s:rows[rows.length-1].t};
+    const args={session_id:status.id,start_s:rows[0].t,end_s:rows[rows.length-1].t};
     const summary=await client.callTool({name:'get_power_summary',arguments:args});
     const wave=await client.callTool({name:'get_waveform',arguments:args});
     const stages=await client.callTool({name:'list_test_stages',arguments:{}});
@@ -85,6 +85,6 @@ try {
   console.error(e instanceof Error ? e.message : e);
   process.exitCode=1;
 } finally {
-  if (owned) await api('disconnect',true);
+  if (owned) await api('disconnect',true,owned);
   await Promise.all([client.close(),pipe.close()]);
 }

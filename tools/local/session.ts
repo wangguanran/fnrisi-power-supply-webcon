@@ -14,16 +14,17 @@ export class LocalSession {
   private error = '';
   private id = '';
   private opening = false;
+  private pendingId = '';
   private source = '尚未采集';
 
   constructor(private readonly log: (message: string) => void = console.error) {}
 
   snapshot(): PowerSource {
-    return {source: this.source, points: this.points, live: Boolean(this.state?.connected && this.task), updatedAt: this.updatedAt};
+    return {source: this.source, sessionId:this.id, points: this.points, live: Boolean(this.state?.connected && this.task), updatedAt: this.updatedAt};
   }
   status() {
     const {live, source, updatedAt} = this.snapshot();
-    return {id: this.id, opening: this.opening, live, source, count:this.points.length, updatedAt, error:this.error};
+    return {id: this.id, pendingId:this.opening ? this.pendingId : undefined, opening: this.opening, live, source, count:this.points.length, updatedAt, error:this.error};
   }
   read(id: string, offset: number) {
     const start = id === this.id && offset <= this.points.length ? offset : 0;
@@ -33,6 +34,7 @@ export class LocalSession {
   async start() {
     if (this.task || this.opening) throw Error('已有采集会话');
     this.opening = true;
+    this.pendingId = randomUUID();
     this.error = '';
     const abort = this.abort = new AbortController();
     try {
@@ -42,7 +44,7 @@ export class LocalSession {
       const confirm = (state: DeviceState) => {
         if (!state.connected) return;
         this.points = [];
-        this.id = randomUUID();
+        this.id = this.pendingId;
         this.source = (state.info.modelName ?? 'DPS-150') + ' · 本机 USB · '+new Date().toLocaleString('zh-CN',{hour12:false});
         this.updatedAt = 0;
         ready = true;
@@ -77,7 +79,10 @@ export class LocalSession {
       throw e;
     }
   }
-  async stop() {
+  async stop(expectedId?: string) {
+    if (expectedId !== undefined && (!expectedId || expectedId !== (this.opening ? this.pendingId : this.id))) {
+      throw Error('采集会话已切换，未停止其他会话');
+    }
     this.abort?.abort();
     await this.task;
   }

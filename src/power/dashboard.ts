@@ -1,4 +1,5 @@
 import { $, q } from '../ui/dom';
+import { fmtScaled } from '../ui/format';
 import type { DeviceController } from '../device/controller';
 import type { PowerContext } from './context';
 import type { PowerSource } from './tools';
@@ -14,11 +15,12 @@ export function initPower(device: DeviceController) {
   let points: PowerPoint[] = [];
   let label = '等待采样';
   let origin: number | undefined;
+  let sessionId: string | undefined;
   let last = 0;
   let saved: PowerSource | null = null;
   let range: [number,number] | null = null;
   const current = (): PowerSource => saved ?? {
-    source: label, points, live: device.isOpen() && points.length<200000, updatedAt:last,
+    source: label, sessionId, points, live: device.isOpen() && points.length<200000, updatedAt:last,
   };
 
   function open(tab:string) {
@@ -69,9 +71,10 @@ export function initPower(device: DeviceController) {
     const stats = points.length>1 ? summarize(points,r?.[0],r?.[1]) : undefined;
     const state = points.length>=200000?'已达上限':device.isOpen()?device.readOnly?'本机只读':'采集中':points.length?'采集已停止':'等待连接';
     $('#ps-status').textContent = state + (stats ? ' · '+stats.duration_s.toFixed(1)+' s · '+stats.sample_count+' 点' : '');
-    $('#ps-power').textContent = (stats?.average_power_mw.toFixed(2) ?? '—')+' mW';
-    $('#ps-current').textContent = (stats?.average_current_ma.toFixed(2) ?? '—')+' mA';
-    $('#ps-energy').textContent = (stats?.energy_mwh.toFixed(4) ?? '—')+' mWh';
+    $('#ps-power').textContent = stats ? fmtScaled(stats.average_power_mw,'mW',2).join(' ') : '— mW';
+    $('#ps-current').textContent = stats ? fmtScaled(stats.average_current_ma,'mA',2).join(' ') : '— mA';
+    $('#ps-energy').textContent = stats ? fmtScaled(stats.energy_mwh,'mWh',4).join(' ') : '— mWh';
+    if (stats && stats.peak_current_ma < 0.01) $('#ps-status').textContent += ' · 接近零，可能含底噪';
   }
   select.onchange = render;
   q('button',strip).onclick = () => {
@@ -100,7 +103,8 @@ export function initPower(device: DeviceController) {
   window.addEventListener('hashchange',show);
   show();
 
-  function reset(source:string) {
+  function reset(source:string, id?:string) {
+    sessionId = id;
     origin = undefined;
     label = source;
     points = [];
@@ -110,12 +114,17 @@ export function initPower(device: DeviceController) {
     notify();
   }
   let connected = false;
+  let directSession = 0;
   device.on('state',s=>{
-    if (connected === s.connected) return;
-    connected=s.connected;
-    if (connected && !device.readOnly) reset('实时采集 · '+new Date().toLocaleTimeString());
-    else {
-      if (!connected && points.length) label = label.replace('实时采集','采集已停止');
+    const fresh = s.connected && !device.readOnly && directSession !== device.sessionNumber;
+    if (connected === s.connected && !fresh) return;
+    connected = s.connected;
+    if (fresh) {
+      directSession = device.sessionNumber;
+      reset('实时采集 · '+new Date().toLocaleTimeString());
+    } else {
+      if (!connected) label = label.replace('实时采集','采集已停止');
+      else if (!device.readOnly) label = label.replace('采集已停止','实时采集');
       notify();
     }
   });

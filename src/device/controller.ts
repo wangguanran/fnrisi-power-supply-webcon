@@ -72,10 +72,17 @@ export class DeviceController {
 
   // A local monitor only mirrors decoded readings, never a writable transport.
   private monitoring = false;
+  private session = 0;
+  /** Changes on explicit USB / WS connections only, not automatic transport recovery. */
+  get sessionNumber(): number { return this.session; }
   get readOnly(): boolean { return this.monitoring; }
 
   monitor(state: DeviceState, measured: boolean): void {
-    if (this.transport) throw Error('当前已通过其他方式连接');
+    if (!this.monitoring) {
+      if (this.transport && !this.recovering) throw Error('当前已通过其他方式连接');
+      this.invalidate();
+      if (this.transport) void this.enqueue(() => this.release());
+    }
     this.monitoring = state.connected;
     Object.assign(this.state, state);
     this.emitState();
@@ -87,45 +94,84 @@ export class DeviceController {
 
   // ---------- lifecycle ----------
 
+  // Invalidate callbacks synchronously, but let any outstanding native open/close
+  // finish before another lifecycle operation can claim the same physical port.
+  private lifecycle = Promise.resolve();
+  private owner = new AbortController();
+  private recovering = false;
+  private recoveredOnce = false;
+  private activeSignal?: AbortSignal;
+
+  private invalidate(): AbortSignal {
+    this.owner.abort();
+    this.owner = new AbortController();
+    this.snapResolve?.();
+    this.snapResolve = null;
+    return this.owner.signal;
+  }
+
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.lifecycle.then(task);
+    this.lifecycle = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
   async connect(transport: SerialTransport): Promise<DeviceState> {
     if (this.monitoring) throw Error('请先断开本机只读会话');
-    // close any previous transport first (avoids "port already open / device lost" on retries)
-    const old = this.transport;
-    if (old) {
-      old.setDataHandler(null);
+    const signal = this.invalidate();
+    return this.enqueue(async () => {
+      signal.throwIfAborted();
+      await this.release();
+      signal.throwIfAborted();
+      this.recoveredOnce = false;
       try {
-        if ((old as { onError?: unknown }).onError) await old.close();
+        await this.openTransport(transport, signal, false);
       } catch (err) {
-        this.log('warn', t('log.closeOldFailed').replace('{e}', String(err)));
+        if (!signal.aborted) {
+          this.state.connected = false;
+          this.emitState();
+          await this.release();
+        }
+        throw err;
       }
-      this.transport = null;
-    }
+      return this.state;
+    });
+  }
+
+  private async openTransport(transport: SerialTransport, signal: AbortSignal, retry: boolean) {
     this.transport = transport;
-    this.wireTransport(transport);
-    const actualBaud = transport.baudRate || this.baud;
+    this.wireTransport(transport, signal);
     try {
       await transport.open();
     } catch (err) {
-      this.emit('error', err instanceof Error ? err : new Error(String(err)));
+      if (!signal.aborted) this.emit('error', err instanceof Error ? err : new Error(String(err)));
       throw err;
     }
+    signal.throwIfAborted();
     this.parser = new FrameParser();
     this.lastGroupTs = 0;
-    this.recoveredOnce = false;
+    this.rxSeen = false;
     this.writeQueue = Promise.resolve();
+    if (!retry) this.session++;
     Object.assign(this.state, emptyDeviceState(), {lastSnapshot: undefined, telemetryPeriodMs: undefined});
     this.state.connected = true;
-    this.rxSeen = false;
     this.emitState();
-    await this.initSession(actualBaud);
-    await this.ensureTraffic(actualBaud);
-    return this.state;
+    signal.throwIfAborted();
+    this.activeSignal = signal;
+    const baud = transport.baudRate || this.baud;
+    await this.initSession(baud, signal);
+    signal.throwIfAborted();
+    await this.ensureTraffic(signal);
+    signal.throwIfAborted();
   }
 
   /** attach data handler + diagnostics + auto-recovery to a transport */
-  private wireTransport(transport: SerialTransport): void {
-    transport.setDataHandler((data) => this.onData(data));
+  private wireTransport(transport: SerialTransport, signal: AbortSignal): void {
+    transport.setDataHandler((data) => {
+      if (!signal.aborted && this.transport === transport && this.activeSignal) this.onData(data);
+    });
     transport.onError = (err) => {
+      if (signal.aborted || this.transport !== transport || !this.activeSignal) return;
       const msg = String(err);
       this.log('error', t('log.serialReadErr').replace('{e}', msg));
       if (/device has been lost|disconnected|failed/i.test(msg)) {
@@ -139,55 +185,55 @@ export class DeviceController {
       }
     };
     transport.onClose = (reason) => {
-      if (this.state.connected && !this.recovering) this.log('warn', t('log.readClosed').replace('{r}', reason));
+      if (!signal.aborted && this.transport === transport && this.state.connected && !this.recovering) this.log('warn', t('log.readClosed').replace('{r}', reason));
     };
   }
 
-  private recovering = false;
-  private recoveredOnce = false;
-
-  /** close + reopen + re-init once after a lost read stream */
+  /** A retry keeps the recording identity, but starts with a clean frame parser. */
   private async recoverOnce(): Promise<void> {
-    if (this.recovering || this.recoveredOnce || !this.transport || !this.state.connected) return;
-    this.recovering = true;
-    this.recoveredOnce = true;
-    const tp = this.transport;
-    const baud = tp.baudRate || this.baud;
-    try {
-      this.log('warn', t('log.autoRecover'));
-      this.state.connected = false;
-      this.emitState();
-      await tp.close();
-      await this.sleep(300);
-      this.wireTransport(tp);
-      await tp.open();
-      this.state.connected = true;
-      this.rxSeen = false;
-      this.emitState();
-      await this.initSession(baud);
-      await this.ensureTraffic(baud);
-      if (this.rxSeen) this.log('info', t('log.autoRecovered'));
-      else this.log('warn', t('log.autoRecoverNoData'));
-    } catch (err) {
-      this.log('error', t('log.autoRecoverFailed').replace('{e}', String(err)));
-      this.state.connected = false;
-      this.emitState();
-    } finally {
-      this.recovering = false;
+    if (this.recovering || !this.transport || !this.state.connected) return;
+    if (this.recoveredOnce) {
+      await this.disconnect('read-lost');
+      return;
     }
+    this.recovering = this.recoveredOnce = true;
+    const tp = this.transport;
+    const signal = this.invalidate();
+    await this.enqueue(async () => {
+      try {
+        signal.throwIfAborted();
+        this.log('warn', t('log.autoRecover'));
+        this.state.connected = false;
+        this.emitState();
+        await this.release(false);
+        await this.sleep(300, signal);
+        await this.openTransport(tp, signal, true);
+        if (!this.rxSeen) throw Error(t('log.autoRecoverNoData'));
+        this.log('info', t('log.autoRecovered'));
+      } catch (err) {
+        if (signal.aborted) return;
+        this.log('error', t('log.autoRecoverFailed').replace('{e}', String(err)));
+        this.state.connected = false;
+        this.emitState();
+        await this.release();
+        if (!signal.aborted) this.emit('closed', 'recovery-failed');
+      } finally {
+        this.recovering = false;
+      }
+    });
   }
 
   /** send session enable + init queries */
-  private async initSession(baud: number): Promise<void> {
+  private async initSession(baud: number, signal: AbortSignal): Promise<void> {
     const flow = (this.transport as { flowControlUsed?: string } | null)?.flowControlUsed;
     this.log('info', t('log.transportOpen').replace('{kind}', (this.transport as {kind?:string})?.kind ?? '?').replace('{baud}', String(baud)).replace('{fc}', flow ?? '?'));
     // session enable (CMD_1)
     await this.sendFrame(encodeFrame(HEADER_TX, GROUP.SESSION, 0x00, 1));
     // identity query (E1) - DPS-150P replies 1
-    await this.sleep(60);
+    await this.sleep(60, signal);
     await this.sendFrame(encodeFrame(HEADER_TX, GROUP.READ, REG.IDENT, 0));
     // commandInit subset: baud announce + info + snapshot (announce with the ACTUAL port baud)
-    await this.sleep(80);
+    await this.sleep(80, signal);
     await this.sendFrame(encodeFrame(HEADER_TX, GROUP.BAUD, 0x00, baudCode(baud)));
     await this.sendFrame(encodeFrame(HEADER_TX, GROUP.READ, REG.MODEL_NAME, 0));
     await this.sendFrame(encodeFrame(HEADER_TX, GROUP.READ, REG.HW_VERSION, 0));
@@ -196,29 +242,30 @@ export class DeviceController {
   }
 
   /** watchdog: retry session enable once, then report; returns whether traffic was seen */
-  private async ensureTraffic(baud: number): Promise<boolean> {
-    const got = await this.waitTraffic(1800);
+  private async ensureTraffic(signal: AbortSignal): Promise<boolean> {
+    const got = await this.waitTraffic(1800, signal);
     if (!got) {
       this.log('warn', t('log.noTraffic'));
       await this.sendFrame(encodeFrame(HEADER_TX, GROUP.SESSION, 0x00, 1));
-      const got2 = await this.waitTraffic(1600);
+      const got2 = await this.waitTraffic(1600, signal);
       if (!got2) {
         this.log(
           'warn',
           t('log.noTrafficTip'),
         );
-        void baud;
       }
     } else {
       this.log('info', t('log.trafficOk'));
-      void this.ensureInfo();
+      void this.ensureInfo(signal).catch((err) => {
+        if (!signal.aborted) this.log('warn', String(err));
+      });
     }
     return this.rxSeen;
   }
 
   /** re-query device info strings that did not arrive (device occasionally drops one) */
-  private async ensureInfo(): Promise<void> {
-    await this.sleep(600);
+  private async ensureInfo(signal: AbortSignal): Promise<void> {
+    await this.sleep(600, signal);
     const want: [number, () => string | undefined][] = [
       [REG.MODEL_NAME, () => this.state.info.modelName],
       [REG.HW_VERSION, () => this.state.info.hwVersion],
@@ -228,66 +275,69 @@ export class DeviceController {
       if (!this.state.connected) return;
       if (get() !== undefined) continue;
       await this.sendFrame(encodeFrame(HEADER_TX, GROUP.READ, reg, 0));
-      await this.sleep(350);
+      await this.sleep(350, signal);
     }
   }
 
   async disconnect(reason = 'user'): Promise<void> {
     this.monitoring = false;
-    try {
-      if (this.transport) {
-        const tp = this.transport as { rxBytes?: number; rxChunks?: number; readLoops?: number };
-        if (typeof tp.rxBytes === 'number') {
-          this.log('info', t('log.sessionStats').replace('{rx}', String(tp.rxBytes)).replace('{chunks}', String(tp.rxChunks ?? 0)).replace('{loops}', String(tp.readLoops ?? 1)));
-        }
-        if (this.state.connected) {
-          await this.sendFrame(encodeFrame(HEADER_TX, GROUP.SESSION, 0x00, 0)); // CMD_2 graceful
-          await this.sleep(30);
-        }
-        await this.transport.close();
-      }
-    } catch (err) {
-      this.log('warn', `close error: ${String(err)}`);
-    } finally {
+    const signal = this.invalidate();
+    return this.enqueue(async () => {
+      await this.release();
+      if (signal.aborted) return;
       this.state.connected = false;
       this.emitState();
-      this.disposeTransport();
       this.emit('closed', reason);
-    }
+    });
   }
 
-  private disposeTransport(): void {
-    if (this.transport) {
-      this.transport.setDataHandler(null);
-      this.transport = null;
+  private async release(graceful = true): Promise<void> {
+    const tp = this.transport;
+    if (!tp) return;
+    this.transport = null;
+    const enabled = this.activeSignal;
+    this.activeSignal = undefined;
+    tp.setDataHandler(null);
+    tp.onError = tp.onClose = undefined;
+    const stats = tp as { rxBytes?: number; rxChunks?: number; readLoops?: number };
+    if (typeof stats.rxBytes === 'number') {
+      this.log('info', t('log.sessionStats').replace('{rx}', String(stats.rxBytes)).replace('{chunks}', String(stats.rxChunks ?? 0)).replace('{loops}', String(stats.readLoops ?? 1)));
+    }
+    try {
+      await this.writeQueue.catch(() => undefined);
+      if (enabled && graceful) {
+        const end = encodeFrame(HEADER_TX, GROUP.SESSION, 0, 0);
+        this.log('tx', hex(end), end);
+        await tp.write(end);
+        await this.sleep(30);
+      }
+    } catch (err) {
+      this.log('warn', 'session close error: ' + String(err));
+    }
+    try {
+      await tp.close();
+    } catch (err) {
+      this.log('warn', t('log.closeOldFailed').replace('{e}', String(err)));
     }
   }
 
   // ---------- data path ----------
 
   private onData(data: Uint8Array): void {
-    this.rxSeen = true;
     this.parser.push(data, (f) => this.onFrame(f));
   }
 
   /** resolve true as soon as any RX arrives within ms */
-  private waitTraffic(ms: number): Promise<boolean> {
-    if (this.rxSeen) return Promise.resolve(true);
-    return new Promise((resolve) => {
-      const deadline = Date.now() + ms;
-      const poll = (): void => {
-        if (this.rxSeen || Date.now() >= deadline) {
-          resolve(this.rxSeen);
-        } else {
-          setTimeout(poll, 60);
-        }
-      };
-      poll();
-    });
+  private async waitTraffic(ms: number, signal: AbortSignal): Promise<boolean> {
+    const deadline = Date.now() + ms;
+    while (!this.rxSeen && Date.now() < deadline) await this.sleep(60, signal);
+    signal.throwIfAborted();
+    return this.rxSeen;
   }
 
   private onFrame(f: Frame): void {
     if (f.header !== HEADER_RX) return;
+    this.rxSeen = true;
     const now = Date.now();
     const measured = f.group === GROUP.READ && f.reg === REG.MEAS && f.len === 12;
     if (f.reg === REG.MEAS) {
@@ -364,9 +414,13 @@ export class DeviceController {
   private async sendFrame(bytes: Uint8Array): Promise<void> {
     if (this.monitoring) throw Error('本机采样为只读模式');
     const t = this.transport;
-    if (!t) throw new Error('not connected');
+    if (!t || !this.activeSignal) throw new Error('not connected');
+    const signal = this.activeSignal;
+    signal.throwIfAborted();
     this.log('tx', hex(bytes), bytes);
     this.writeQueue = this.writeQueue.then(async () => {
+      signal.throwIfAborted();
+      if (this.transport !== t || this.monitoring || !this.activeSignal) throw Error('connection changed');
       try {
         await t.write(bytes);
       } catch (err) {
@@ -374,7 +428,8 @@ export class DeviceController {
         throw err;
       }
     });
-    return this.writeQueue;
+    await this.writeQueue;
+    signal.throwIfAborted();
   }
 
   async setVoltage(v: number): Promise<void> {
@@ -465,9 +520,11 @@ export class DeviceController {
   }
   /** Send a snapshot read and wait for it to actually apply (eliminates the flipping caused by reading stale values). */
   private async readAndWaitSnapshot(): Promise<void> {
+    const signal = this.activeSignal;
     const p = this.expectSnapshot();
     await this.sendFrame(encodeFrame(HEADER_TX, GROUP.READ, REG.SNAPSHOT, 0));
     await p;
+    signal?.throwIfAborted();
   }
 
   // ---------- helpers ----------
@@ -480,8 +537,17 @@ export class DeviceController {
     }
   }
 
-  private sleep(ms: number): Promise<void> {
-    return new Promise((r) => setTimeout(r, ms));
+  private sleep(ms: number, signal = this.activeSignal): Promise<void> {
+    if (!signal) return new Promise(resolve => setTimeout(resolve, ms));
+    signal.throwIfAborted();
+    return new Promise((resolve, reject) => {
+      const abort = () => { clearTimeout(timer); reject(signal.reason); };
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', abort);
+        resolve();
+      }, ms);
+      signal.addEventListener('abort', abort, { once: true });
+    });
   }
 
 }

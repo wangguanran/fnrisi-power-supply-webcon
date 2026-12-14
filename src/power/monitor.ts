@@ -4,13 +4,13 @@ import type { PowerPoint } from './stats';
 import type { initPower } from './dashboard';
 
 interface Page {
-  id:string; opening:boolean; live:boolean; error:string; state?:DeviceState;
+  id:string; pendingId?:string; opening:boolean; live:boolean; error:string; state?:DeviceState;
   start:number; lastTime?:number; count:number; points:PowerPoint[]; updatedAt:number; source:string;
 }
 
-async function request(path:string, post=false):Promise<Page> {
+async function request(path:string, post=false, id=''):Promise<Page> {
   const response = await fetch('/api/'+path,{
-    method:post?'POST':'GET',headers:{'X-DPS-Monitor':'1'},
+    method:post?'POST':'GET',headers:{'X-DPS-Monitor':'1','X-DPS-Session':id},
     cache:'no-store',signal:AbortSignal.timeout(8000),redirect:'error',
   });
   if (!response.headers.get('content-type')?.includes('application/json')) throw Error('请使用本机控制台启动采集');
@@ -22,60 +22,101 @@ async function request(path:string, post=false):Promise<Page> {
 export function localMonitor(device:DeviceController, power:ReturnType<typeof initPower>, finish:(error:string)=>void) {
   let generation=0;
   let timer:number|undefined;
-  let active=false;
-  async function stop() {
-    generation++;
-    clearTimeout(timer);
-    if (!active) return;
-    active=false;
-    await request('disconnect',true);
-  }
-  async function connect() {
-    const session = ++generation;
-    let id='', offset=0;
-    const status=await request('status');
-    const owns = !status.live && !status.opening;
-    if (owns) await request('connect',true);
-    active=true;
-    async function poll() {
+  let id='', offset=0, initial=true, owner=false, active=false;
+
+  // Backfill the power buffer in batches, without replaying historical samples
+  // through the live chart, the meters or a newly started recording.
+  async function sync(token:number, closing=false) {
+    let more:boolean;
+    do {
       const data=await request('read?id='+encodeURIComponent(id)+'&offset='+offset);
-      if (generation!==session) return;
-      if (!data.opening) {
-        if (data.state && data.id && (id===data.id || data.live)) {
-          if (data.id!==id) {
-            id=data.id;
-            power.reset(data.source);
-          }
-          // Use actual sample times, never HTTP response times.
-          // On reattach, the dashboard receives the complete history. Only feed the
-          // live chart the current page tail, not thousands of old status events.
-          const tail = data.start===0 ? 500 : data.points.length;
-          for (const point of data.points.slice(-tail)) {
-            const ms = data.updatedAt - ((data.lastTime ?? data.points.at(-1)?.t ?? point.t)-point.t)*1000;
-            device.monitor({...data.state,connected:true,telemetry:{
-              ...data.state.telemetry,ts:ms, outputVoltage:point.v, outputCurrent:point.ma/1000,
-              outputPower:point.v*point.ma/1000,
-            }},true);
-          }
-          device.monitor({...data.state,connected:true},false);
-          if (data.points.length) power.append(data.points,data.updatedAt);
-          offset = data.start+data.points.length;
-        }
-        if (!data.live) throw Error(data.error || '本机采集已结束');
+      if (token!==generation) return false;
+      if (data.opening) {
+        if (data.pendingId!==id) throw Error('采集会话已切换');
+        return true;
       }
-      timer=window.setTimeout(()=>void poll().catch(fail),!data.opening&&offset<data.count?0:400);
-    }
-    async function fail(e:unknown) {
-      if (generation!==session) return;
+      if (!id || data.id!==id || data.start!==offset) throw Error(data.error || '采集会话已切换，请重新连接');
+      if (initial && offset===0) power.reset(data.source,id);
+      const history=initial;
+      offset+=data.points.length;
+      more=offset<data.count;
+      if (more && !data.points.length) throw Error('采样同步未取得进展');
+      if (data.state && (data.live || device.readOnly)) {
+        const frames = history ? (more ? [] : data.points.slice(-1)) : data.points;
+        for (const point of frames) {
+          const ms = data.updatedAt - ((data.lastTime ?? data.points.at(-1)?.t ?? point.t)-point.t)*1000;
+          device.monitor({...data.state,connected:true,telemetry:{
+            ...data.state.telemetry,ts:ms, outputVoltage:point.v, outputCurrent:point.ma/1000,
+            outputPower:point.v*point.ma/1000,
+          }},true);
+        }
+        if (!more) device.monitor({...data.state,connected:true},false);
+      }
+      if (data.points.length) power.append(data.points,data.updatedAt);
+      if (!more) {
+        initial=false;
+        if (!data.live && !closing && active) throw Error(data.error || '本机采集已结束');
+        return data.live;
+      }
+    } while (more);
+    return false;
+  }
+
+  async function poll(token:number) {
+    try {
+      if (await sync(token) && token===generation) timer=window.setTimeout(()=>void poll(token),400);
+    } catch (e) {
+      if (generation!==token) return;
       active=false;
       await device.disconnect('monitor-ended');
       finish(e instanceof Error?e.message:String(e));
     }
-    try { await poll(); }
-    catch (e) {
-      if (!owns) active=false;
-      throw e;
+  }
+
+  async function stop(endShared=false) {
+    const token=++generation;
+    clearTimeout(timer);
+    if (!active) return;
+    active=false;
+    if (owner || endShared) {
+      const status=await request('disconnect',true,id);
+      if (status.id!==id) return; // Cancelled before the first validated snapshot.
+    }
+    await sync(token,true);
+  }
+
+  // Restoring an existing session on page load never opens the serial device.
+  async function connect(restoreOnly=false) {
+    const token=++generation;
+    const status=await request('status');
+    if (token!==generation) return false;
+    const attached=status.live || status.opening;
+    if (restoreOnly && !attached && !status.count) return false;
+    const starting=!restoreOnly && !attached;
+    const current=starting ? await request('connect',true) : status;
+    const session=current.pendingId || current.id;
+    // A script can cancel while the service is still opening the port.
+    if (token!==generation) {
+      if (starting && session) await request('disconnect',true,session);
+      return false;
+    }
+    owner=starting;
+    id=session;
+    offset=0;
+    initial=true;
+    active=owner || attached;
+    try {
+      const running=await sync(token,!active);
+      if (token!==generation) return false;
+      if (running) timer=window.setTimeout(()=>void poll(token),400);
+      active=running;
+      return running;
+    } catch (err) {
+      if (token!==generation) return false;
+      if (owner && active) await stop().catch(()=>undefined);
+      active=false;
+      throw err;
     }
   }
-  return {connect,stop};
+  return {connect,stop,get observer(){return active && !owner;}};
 }

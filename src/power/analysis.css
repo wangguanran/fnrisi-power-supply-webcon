@@ -100,7 +100,7 @@
 }
 #tab-analysis [data-do=exact] { font-family: var(--mono); color: var(--text); border-color: var(--line); }
 #tab-analysis [role=alert] { color: var(--red); }
-#tab-analysis .pa-warning { color: var(--gold); padding: 0 var(--pad) .9rem; font-size: .8125rem; }
+#tab-analysis .pa-warning, #tab-analysis .pa-noise { color: var(--gold); padding: 0 var(--pad) .9rem; font-size: .8125rem; }
 #tab-analysis .pa-tag { background: var(--active); color: var(--mint); padding: 4px 10px; border-radius: 6px; font-size: .8125rem; }
 #tab-analysis .pa-stats { padding: 18px var(--pad); font-size: .875rem; color: var(--sec); }
 #tab-analysis .pa-avg {

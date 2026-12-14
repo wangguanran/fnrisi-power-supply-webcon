@@ -1,3 +1,6 @@
+/* A component display rule must not expose an inactive form or panel. */
+[hidden] { display: none !important; }
+
 /* Console palette. Keep the original variable names available to chart and keypad code. */
 :root, :root[data-theme="dark"] {
   --bg: #0d1219; --panel: #151c26; --shell: #121922; --tray: #0e151e;

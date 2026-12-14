@@ -2,12 +2,14 @@ import { summarize, type PowerPoint } from './stats';
 
 export interface PowerSource {
   source: string;
+  sessionId?: string;
   points: readonly PowerPoint[];
   live: boolean;
   updatedAt: number;
 }
 
 type Schema =
+  | { type: 'string'; description: string; minLength:number; maxLength:number }
   | { type: 'number' | 'integer'; minimum: number; maximum: number; description: string }
   | { type: 'array'; minItems: number; maxItems: number; items: Schema }
   | { type: 'object'; properties: Record<string, Schema>; required: string[]; additionalProperties: false };
@@ -16,7 +18,11 @@ const object = (properties: Record<string, Schema>, required: string[] = []) =>
   ({ type: 'object' as const, properties, required, additionalProperties: false as const });
 const number = (description: string, maximum: number, minimum = 0, type: 'number' | 'integer' = 'number'): Schema =>
   ({ type, minimum, maximum, description });
+const session = {
+  session_id: {type:'string' as const,description:'限定本机采集会话，避免换源后读错数据',minLength:1,maxLength:64},
+};
 const range = {
+  ...session,
   start_s: number('起点秒数，默认首个采样点', 1e12),
   end_s: number('终点秒数，默认最新采样点，须大于起点', 1e12),
 };
@@ -36,7 +42,7 @@ export const tools = [
   {
     name: 'list_test_stages', title: '列出测试阶段',
     description: '按本机实测时间戳的间隔划分连续采样段，列出起止秒数、点数和此前的间隙。不推断负载的工作状态。',
-    inputSchema: object({}),
+    inputSchema: object(session),
   },
   {
     name: 'get_waveform', title: '读取波形采样点',
@@ -67,6 +73,8 @@ function validate(value: unknown, schema: Schema, label: string): void {
       if (!Object.hasOwn(schema.properties, key)) throw Error(label + ' 含不支持的参数 ' + key);
       validate(v, schema.properties[key], label + '.' + key);
     }
+  } else if (schema.type === 'string') {
+    if (typeof value !== 'string' || !value.trim() || value.length > schema.maxLength) throw Error(label + ' 无效');
   } else if (schema.type === 'array') {
     if (!Array.isArray(value) || value.length < schema.minItems || value.length > schema.maxItems) {
       throw Error('请提供 ' + schema.minItems + ' 至 ' + schema.maxItems + ' 个采样点');
@@ -102,6 +110,7 @@ function stages(points: readonly PowerPoint[], threshold: number) {
 }
 
 interface Args {
+  session_id?: string;
   start_s?: number;
   end_s?: number;
   limit?: number;
@@ -113,8 +122,9 @@ export function callTool(name: string, args: unknown, source: PowerSource): Reco
   const tool = tools.find(t => t.name === name);
   if (!tool) throw Error('未知工具');
   validate(args, tool.inputSchema, '参数');
-  const { start_s, end_s, limit = 60, offset = 0, samples } = args as Args;
+  const { session_id, start_s, end_s, limit = 60, offset = 0, samples } = args as Args;
   const provided = name === 'analyze_samples';
+  if (session_id !== undefined && source.sessionId !== session_id) throw Error('采集会话已改变，请在原页面重新选择波形');
   const points = provided ? samples.map(p => ({ t: p.time_s, v: p.voltage_v, ma: p.current_ma })) : source.points;
   if (points.length < 2) {
     throw Error(source.live ? '采样点不足，请等待至少两个有效测量帧' : '暂无可用采样，请连接设备或载入实测记录');
@@ -124,6 +134,7 @@ export function callTool(name: string, args: unknown, source: PowerSource): Reco
   const threshold = gapThreshold(points);
   const meta = {
     source: provided ? 'provided_samples' : source.source,
+    ...(!provided && source.sessionId ? {session_id:source.sessionId} : {}),
     live: !provided && source.live,
     updated_at_ms: provided ? null : source.updatedAt,
     start_s: summary.start_s, end_s: summary.end_s, sample_count: summary.sample_count,

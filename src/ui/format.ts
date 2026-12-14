@@ -1,6 +1,4 @@
-// Numeric display normalization (per user spec):
-// voltage = 2 decimals (e.g. 5.00) / current dynamic mA/A (0.001 mA precision) / power 2-decimal W;
-// energy/capacity 0000.000 (3 decimals) Ah/Wh; duration 00:00:00.
+// Numeric presentation only. Preserve unrounded measurements for storage and integration.
 
 export type FmtField =
   | 'vin' | 'vout' | 'iout' | 'pout' | 'temp'
@@ -23,35 +21,36 @@ export function fmtField(v: number | undefined, field: FmtField): string {
 /** Voltage display: 2 decimals, no leading zero in the integer part (e.g. 5.00 / 19.86; not 05.00). */
 export function fmtVolt2(v: number | undefined): string {
   if (v === undefined || !Number.isFinite(v)) return '--.--';
-  const neg = v < 0 ? '-' : '';
-  const a = Math.abs(v);
-  const int = String(Math.floor(a));
-  const dec = Math.round((a - Math.floor(a)) * 100);
-  return `${neg}${int}.${String(dec).padStart(2, '0')}`;
+  return v.toFixed(2);
 }
 
-/** Current split: returns [value text, unit]; magnitude <0.5 A uses mA (3 decimals), otherwise A (3 decimals) */
+/** Display small milli-unit readings in micro-units with at most three significant digits. */
+export function fmtScaled(value: number, unit: string, digits: number): [string, string] {
+  if (!Number.isFinite(value)) return ['—', unit];
+  if (value !== 0 && Math.abs(value) < 0.01 && /^m[AW]h?$/.test(unit)) {
+    return [String(Number((value * 1000).toPrecision(3))), 'µ' + unit.slice(1)];
+  }
+  return [value.toFixed(digits), unit];
+}
+
+/** Input in amperes. */
 export function fmtCurrSplit(v: number | undefined): [string, string] {
   if (v === undefined || !Number.isFinite(v)) return ['--.---', 'A'];
-  if (Math.abs(v) < 0.5) return [fixed3(v * 1000), 'mA'];
-  return [fixed3(v), 'A'];
-}
-function fixed3(v: number): string {
-  const neg = v < 0 ? '-' : '';
-  const a = Math.abs(v);
-  const int = String(Math.floor(a));
-  const dec = Math.round((a - Math.floor(a)) * 1000);
-  return `${neg}${int}.${String(dec).padStart(3, '0')}`;
+  if (Math.abs(v) < 0.5) return fmtScaled(v * 1000, 'mA', 3);
+  return [v.toFixed(3), 'A'];
 }
 
-/** Energy/capacity: 0000.0000 */
+/** Input in watts. Keep the normal W display above its 0.01 W increment. */
+export function fmtPowerSplit(v: number | undefined): [string, string] {
+  if (v === undefined || !Number.isFinite(v)) return ['--', 'W'];
+  if (v !== 0 && Math.abs(v) < 0.01) return fmtScaled(v * 1000, 'mW', 2);
+  return [v.toFixed(2), 'W'];
+}
+
+/** Energy/capacity: 0000.000 */
 export function fmtEnergy(v: number | undefined): string {
-  if (v === undefined || !Number.isFinite(v)) return '0000.0000';
-  const neg = v < 0 ? '-' : '';
-  const a = Math.abs(v);
-  const int = String(Math.floor(a)).padStart(4, '0');
-  const dec = Math.round((a - Math.floor(a)) * 1000);
-  return `${neg}${int}.${String(dec).padStart(3, '0')}`;
+  if (v === undefined || !Number.isFinite(v)) return '--';
+  return (v < 0 ? '-' : '') + Math.abs(v).toFixed(3).padStart(8, '0');
 }
 
 /** Seconds -> 00:00:00 (allows overflow beyond 24h) */

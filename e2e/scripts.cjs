@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ channel: process.env.DPS150_BROWSER_CHANNEL || undefined });
   try {
     const context = await browser.newContext();
     const page = await context.newPage();

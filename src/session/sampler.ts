@@ -19,6 +19,7 @@ export interface SamplerStatus {
   count: number;
   startedAt?: number;
   dropped: number;
+  error?: string;
 }
 
 // Adaptive downsampling: automatically relaxes the sampling interval as recording time grows, keeping long records (seconds~days, up to a week) with a manageable point count.
@@ -57,10 +58,13 @@ export class Sampler {
   private unsub: (() => void) | null = null;
   private onStatus?: (s: SamplerStatus) => void;
   private capWarned = false;
+  private timer?: ReturnType<typeof setInterval>;
+  private starting = false;
 
   constructor(device: DeviceController, cfg: () => SamplerConfig) {
     this.device = device;
     this.cfg = cfg;
+    this.device.on('closed', () => { void this.stop(); });
   }
 
   onStatusChange(fn: (s: SamplerStatus) => void): void {
@@ -72,10 +76,10 @@ export class Sampler {
   }
 
   async start(): Promise<void> {
-    if (this.status.running) return;
+    if (this.status.running || this.starting) return;
     const st = this.device.getState();
     const meta = {
-      name: `session-${new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19)}`,
+      name: `session-${new Date().toLocaleString('sv-SE').replace(/[: ]/g, '-')}`,
       samplePeriodMs: this.cfg().samplePeriodMs,
       device: {
         model: st.info.modelName,
@@ -84,17 +88,35 @@ export class Sampler {
       },
       recipeName: this.cfg().recipeName,
     };
-    const rec = await startSession(meta);
+    this.starting = true;
+    let rec: SessionRecorder;
+    try { rec = await startSession(meta); }
+    finally { this.starting = false; }
+    if (!this.device.isOpen()) return rec.finish();
     this.rec = rec;
     this.lastTs = 0;
     this.capWarned = false;
     this.status = { running: true, sessionId: rec.id, count: 0, startedAt: Date.now(), dropped: 0 };
     this.unsub = this.device.on('measurement', (s) => this.onTelemetry(s));
+    this.timer = setInterval(() => this.checkpoint(), 1000);
     this.emit();
+  }
+
+  checkpoint(): void {
+    const rec = this.rec;
+    if (rec) void rec.checkpoint().catch(error => this.failed(rec, error));
+  }
+
+  private failed(rec: SessionRecorder, error: unknown): void {
+    if (this.status.sessionId !== rec.id) return;
+    this.status.error = '保存录制失败 · ' + String(error);
+    if (this.status.running) void this.stop();
+    else this.emit();
   }
 
   async stop(): Promise<void> {
     if (!this.status.running) return;
+    clearInterval(this.timer);
     this.unsub?.();
     this.unsub = null;
     const rec = this.rec;
@@ -102,7 +124,7 @@ export class Sampler {
     this.status = { ...this.status, running: false };
     this.emit();
     if (rec) {
-      await rec.finish();
+      await rec.finish().catch(error => this.failed(rec, error));
       this.status.dropped = 0;
     }
   }
@@ -136,9 +158,10 @@ export class Sampler {
       void this.stop();
       return;
     }
-    this.rec?.append([rowFromState(s)]);
+    const rec = this.rec;
+    if (rec) void rec.append([rowFromState(s)]).catch(error => this.failed(rec, error));
     this.status.count++;
-    if (this.status.count % 50 === 0) this.emit();
+    this.emit();
   }
 
   private emit(): void {

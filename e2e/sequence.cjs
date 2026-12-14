@@ -12,7 +12,7 @@ const { chromium } = require('playwright');
       await server.listen();
       [url] = server.resolvedUrls.local;
     }
-    browser = await chromium.launch();
+    browser = await chromium.launch({ channel: process.env.DPS150_BROWSER_CHANNEL || undefined });
     const page = await browser.newPage();
     const pageErrors = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));

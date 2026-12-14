@@ -3,7 +3,7 @@
 // - crisp DPR rendering, X/Y tick labels, drag-to-pan, wheel-to-zoom, follow-tail mode
 import type { DeviceState } from '../protocol/types';
 import { t } from '../i18n';
-import { fmtCurrSplit } from './format';
+import { fmtCurrSplit, fmtPowerSplit } from './format';
 
 export interface ChartSeriesDef {
   id: string;
@@ -13,18 +13,17 @@ export interface ChartSeriesDef {
   pick: (s: DeviceState) => number | undefined;
 }
 
-// Uniformly round device readings to the set/display precision, removing small fluctuations caused by float32 noise.
+// Display only. Series pickers and CSV export retain the source readings.
 export function chartRound(v: number | undefined, d: number): number | undefined {
   return v === undefined || !Number.isFinite(v) ? v : Math.round(v * 10 ** d) / 10 ** d;
 }
-const rnd = chartRound;
 
 const SERIES_DEFS: Record<string, ChartSeriesDef> = {
-  vout: { id: 'vout', label: t('chart.vout'), unit: 'V', color: '#46f08a', pick: (s) => rnd(s.telemetry.outputVoltage, 2) },
-  iout: { id: 'iout', label: t('chart.iout'), unit: 'A', color: '#35b6ff', pick: (s) => rnd(s.telemetry.outputCurrent, 6) },
-  pout: { id: 'pout', label: t('chart.pout'), unit: 'W', color: '#ffb000', pick: (s) => rnd(s.telemetry.outputPower, 3) },
-  vin: { id: 'vin', label: t('chart.vin'), unit: 'V', color: '#b7b7b7', pick: (s) => rnd(s.telemetry.inputVoltage, 2) },
-  temp: { id: 'temp', label: t('chart.temp'), unit: '°C', color: '#ff8b8b', pick: (s) => rnd(s.telemetry.temperature, 1) },
+  vout: { id: 'vout', label: t('chart.vout'), unit: 'V', color: '#46f08a', pick: s => s.telemetry.outputVoltage },
+  iout: { id: 'iout', label: t('chart.iout'), unit: 'A', color: '#35b6ff', pick: s => s.telemetry.outputCurrent },
+  pout: { id: 'pout', label: t('chart.pout'), unit: 'W', color: '#ffb000', pick: s => s.telemetry.outputPower },
+  vin: { id: 'vin', label: t('chart.vin'), unit: 'V', color: '#b7b7b7', pick: s => s.telemetry.inputVoltage },
+  temp: { id: 'temp', label: t('chart.temp'), unit: '°C', color: '#ff8b8b', pick: s => s.telemetry.temperature },
 };
 
 export const CHART_SERIES_ORDER = ['vout', 'iout', 'pout', 'vin', 'temp'] as const;
@@ -56,15 +55,19 @@ function cssVar(name: string, fallback: string): string {
 }
 const timeStr = (t: number) => new Date(t).toTimeString().slice(0, 8);
 
-// Legend/hover value display: consistent with the small meter (dashboard page) — current uses mA/A auto-scaling so small currents aren't rounded to 0.000 A.
+// Choose a single scale per trace for the entire visible window, including zero crossings.
+function traceScale(def: ChartSeriesDef, peak: number) {
+  if ((def.unit === 'A' || def.unit === 'W') && peak > 0 && peak < 0.01) {
+    return peak < 1e-5 ? { unit: 'µ' + def.unit, factor: 1e6 } : { unit: 'm' + def.unit, factor: 1e3 };
+  }
+  return { unit: def.unit, factor: 1 };
+}
+
 function fmtVal(def: ChartSeriesDef, v: number | undefined): string {
   if (v === undefined || !Number.isFinite(v)) return '--';
-  if (def.id === 'iout') {
-    const [txt, unit] = fmtCurrSplit(v);
-    return `${txt}${unit}`;
-  }
+  if (def.id === 'iout') return fmtCurrSplit(v).join('');
   if (def.unit === 'V') return `${v.toFixed(2)}${def.unit}`;
-  if (def.unit === 'W') return `${v.toFixed(2)}${def.unit}`;
+  if (def.unit === 'W') return fmtPowerSplit(v).join('');
   if (def.unit === '°C') return `${v.toFixed(1)}${def.unit}`;
   return `${v.toFixed(3)}${def.unit}`;
 }
@@ -334,9 +337,8 @@ export class TelemetryChart {
     if (left) pts.unshift(left);
     if (right) pts.push(right);
 
-    // ---- shared y range across ALL visible series (so nothing is clipped) ----
-    // All visible curves share one y-axis range, auto-fit from minimum 0 to maximum on the left, so you can still see the voltage when "6V voltage / 0.01A current".
-    type S = { def: ChartSeriesDef; vals: (number | undefined)[] };
+    // The y range is shared across traces in their displayed units. Scale only for plotting.
+    type S = { def: ChartSeriesDef; vals: (number | undefined)[]; unit: string; factor: number };
     const drawn: S[] = [];
     let gHi = -Infinity;
     for (let si = 0; si < this.defs.length; si++) {
@@ -349,21 +351,15 @@ export class TelemetryChart {
       let shi = -Infinity;
       for (const v of vals) if (v !== undefined && v > shi) shi = v;
       if (!Number.isFinite(shi)) continue;
-      drawn.push({ def, vals });
-      if (shi > gHi) gHi = shi;
+      const scale = traceScale(def, shi);
+      drawn.push({ def, vals, ...scale });
+      gHi = Math.max(gHi, shi * scale.factor);
     }
-    let lo = 0;
-    let hi = 1;
-    if (gHi > 0) {
-      const span = gHi || 1;
-      const pad = Math.max(span * 0.1, gHi * 0.03 + 1e-6);
-      hi = gHi + pad;
-      lo = 0;
-    }
+    const hi = gHi > 0 ? gHi * 1.1 : 1;
     const fmtTick = (v: number): string => {
-      const span = hi - lo;
-      const d = span >= 100 ? 0 : span >= 10 ? 1 : span >= 1 ? 2 : 3;
-      return v.toFixed(d);
+      if (hi < 0.01) return String(Number(v.toPrecision(3)));
+      const digits = hi >= 100 ? 0 : hi >= 10 ? 1 : hi >= 1 ? 2 : 3;
+      return chartRound(v, digits)!.toFixed(digits);
     };
     ctx.strokeStyle = cssVar('--chart-grid', '#123f12');
     ctx.lineWidth = 1;
@@ -375,21 +371,21 @@ export class TelemetryChart {
       ctx.moveTo(padL, y);
       ctx.lineTo(w - padR, y);
       ctx.stroke();
-      const v = hi - ((hi - lo) / 4) * i;
+      const v = hi * (1 - i / 4);
       ctx.textAlign = 'right';
       ctx.fillText(fmtTick(v), padL - 4, y + 3);
     }
     ctx.textAlign = 'left';
     // y axis caption (emphasis series)
-    const primIdx = this.defs.findIndex((d) => d.id === this.primary);
-    const primDef = this.defs[primIdx];
+    const primary = drawn.find(s => s.def.id === this.primary) ?? drawn[0];
+    const primDef = primary?.def ?? this.defs.find(d => d.id === this.primary);
     if (primDef) {
       ctx.fillStyle = primDef.color;
       ctx.font = '10px sans-serif';
       ctx.save();
       ctx.translate(8, padT + plotH / 2);
       ctx.rotate(-Math.PI / 2);
-      ctx.fillText(`${primDef.label} (${primDef.unit})`, 0, 0);
+      ctx.fillText(`${primDef.label} (${primary?.unit ?? primDef.unit})`, 0, 0);
       ctx.restore();
     }
     ctx.font = '10px ui-monospace, monospace';
@@ -397,16 +393,17 @@ export class TelemetryChart {
     if (pts.length < 2) {
       ctx.fillStyle = cssVar('--label', '#0c6');
       ctx.font = '12px sans-serif';
-      ctx.fillText(t('chart.waiting'), padL, 28);
+      ctx.textAlign = 'center';
+      ctx.fillText(t('chart.waiting'), padL + plotW / 2, padT + plotH / 2);
       return;
     }
     const spanT = t1 - t0;
     const X = (t: number) => padL + ((t - t0) / spanT) * plotW;
 
-    // series lines (physically proportional: unified y range consistent with ticks; primary series thicker + glowing for distinction)
+    // The primary series carries the y-axis caption.
     for (const s of drawn) {
       const def = s.def;
-      const isPrim = def.id === this.primary;
+      const isPrim = s === primary;
       ctx.strokeStyle = def.color;
       ctx.lineWidth = isPrim ? 3.5 : 1.2;
       ctx.globalAlpha = isPrim ? 1 : 0.8;
@@ -421,7 +418,7 @@ export class TelemetryChart {
           continue;
         }
         const x = X(pts[i].t);
-        const y = padT + (1 - (v - lo) / (hi - lo)) * plotH;
+        const y = padT + (1 - v * s.factor / hi) * plotH;
         if (!started) {
           ctx.moveTo(x, y);
           started = true;
@@ -456,7 +453,9 @@ export class TelemetryChart {
     ctx.fillText(timeStr(t1), w - padR, h - 7);
     ctx.textAlign = 'left';
     ctx.font = '10px sans-serif';
-    ctx.fillText(t('chart.hint') + (this.isFollowing() ? ` · ${t('chart.statusFollow')}` : ` · ${t('chart.statusManual')}`), padL, padT - 4);
+    const status = this.isFollowing() ? t('chart.statusFollow') : t('chart.statusManual');
+    const hint = t('chart.hint') + ' · ' + status;
+    ctx.fillText(ctx.measureText(hint).width <= plotW ? hint : status, padL, padT - 4);
 
     // hover crosshair + tooltip
     if (this.hoverX !== null && visiblePoints.length) {

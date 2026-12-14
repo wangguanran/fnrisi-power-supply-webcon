@@ -40,7 +40,7 @@ const app = createServer(async(req,res) => {
       if (pathname === '/api/connect') {
         seen = Date.now();
         await session.start();
-      } else await session.stop();
+      } else await session.stop(String(req.headers['x-dps-session'] ?? ''));
       reply(200, session.status()); return;
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') { reply(405,{error:'方法不支持'});return; }

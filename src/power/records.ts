@@ -1,9 +1,10 @@
 import { h, q } from '../ui/dom';
-import { fmtClock } from '../ui/format';
+import { fmtClock, fmtScaled } from '../ui/format';
 import { confirmDialog } from '../ui/confirm';
 import { download, toCsv } from '../storage/export';
 import {
   listSessions, onSessionsChanged, savePowerSession, loadSessionRows, renameSession, deleteSession,
+  isRecordingHere, recoverSession,
   type SessionMeta,
 } from '../storage/sessions';
 import type { PowerContext } from './context';
@@ -81,8 +82,8 @@ function wave(points: readonly PowerPoint[], start: number, end: number, peak: n
 }
 
 function metric(label: string, unit: string, value?: number) {
-  return h('div', { class: 'pr-value', 'data-label': label },
-    h('b', {}, value == null ? '—' : value.toFixed(unit === 'mWh' ? 3 : 2)), ' ' + unit);
+  const [text, displayUnit] = fmtScaled(value ?? NaN, unit, unit === 'mWh' ? 3 : 2);
+  return h('div', { class: 'pr-value', 'data-label': label }, h('b', {}, text), ' ' + displayUnit);
 }
 
 export function mountRecords(root: HTMLElement, ctx: PowerContext): void {
@@ -154,6 +155,9 @@ export function mountRecords(root: HTMLElement, ctx: PowerContext): void {
     const open = action('open', '查看分析'), exp = action('export', '导出');
     const actions = h('div', { class: 'pr-actions' }, open, exp, action('rename', '改名'), action('delete', '删除'));
     const item = h('div', { class: 'pr-item' }, desc, values, actions);
+    if (!meta.endedAt && !isRecordingHere(meta.id)) {
+      actions.replaceChildren(h('button', { 'data-op': 'recover', title: '仅读取已保存的数据，不影响其他页面的录制' }, '恢复副本'));
+    }
     if (meta.endedAt) {
       // Completed sessions are immutable apart from their names. Don't reload full
       // traces on every keypress in the filter or when returning from analysis.
@@ -174,6 +178,11 @@ export function mountRecords(root: HTMLElement, ctx: PowerContext): void {
       b.disabled = true;
       try {
         switch (b.dataset.op) {
+          case 'recover': {
+            const recovered = await recoverSession(meta);
+            status.textContent = '已恢复 ' + recovered.count + ' 个采样点，原记录保持不变';
+            break;
+          }
           case 'open': {
             const { points, range } = await readPowerRecord(meta);
             ctx.load(points, meta.name, range);

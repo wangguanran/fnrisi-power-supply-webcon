@@ -93,6 +93,46 @@ describe('TelemetryChart time window', () => {
     expect(ctx.lineTo).toHaveBeenCalledWith(466, expect.any(Number));
   });
 
+  it('stores small readings unchanged in SI units and scales only the plot, legend and hover', () => {
+    const { chart, ctx, pointer } = mountChart(['vout', 'iout', 'pout']);
+    for (const [offset, current] of [[0, 9.13863e-8], [575, 1.345e-7]]) {
+      chart.push({
+        ...emptyDeviceState(), connected: true,
+        telemetry: { ts: baseTime + offset, outputVoltage: 4, outputCurrent: current, outputPower: current * 4 },
+      });
+    }
+    chart.setPrimary('iout');
+    expect(ctx.fillText).toHaveBeenCalledWith(expect.stringMatching(/\(µA\)$/), 0, 0);
+    chart.setPrimary('pout');
+    expect(ctx.fillText).toHaveBeenCalledWith(expect.stringMatching(/\(µW\)$/), 0, 0);
+    expect(ctx.lineTo).toHaveBeenLastCalledWith(466, expect.closeTo(222 - 202 * 0.538 / 4.4));
+    pointer('pointermove', 443);
+    expect(ctx.fillText).toHaveBeenCalledWith('iout: 0.0914µA', expect.any(Number), expect.any(Number));
+    expect(ctx.fillText).toHaveBeenLastCalledWith('pout: 0.366µW', expect.any(Number), expect.any(Number));
+    const first = chart.exportCsv().split('\r\n')[1].split(',').slice(1).map(Number);
+    expect(first).toEqual([4, 9.13863e-8, 9.13863e-8 * 4]);
+  });
+
+  it('keeps distinct tick labels for a tiny window and switches units with the visible peak', () => {
+    const { chart, ctx } = mountChart(['iout']);
+    const sample = (offset: number, current: number) => chart.push({
+      ...emptyDeviceState(), connected: true, telemetry: { ts: baseTime + offset, outputCurrent: current },
+    });
+    sample(0, 0);
+    sample(500, 1e-10);
+    ctx.fillText.mockClear();
+    chart.setPrimary('iout');
+    const ticks = ctx.fillText.mock.calls.filter(([, x]) => x === 62).map(([s]) => s);
+    expect(new Set(ticks).size).toBe(5);
+    expect(ctx.fillText).toHaveBeenCalledWith(expect.stringMatching(/\(µA\)$/), 0, 0);
+    sample(1000, 0.002);
+    chart.setWindow(2000);
+    expect(ctx.fillText).toHaveBeenCalledWith(expect.stringMatching(/\(mA\)$/), 0, 0);
+    sample(1500, 1);
+    chart.setWindow(2000);
+    expect(ctx.fillText).toHaveBeenCalledWith(expect.stringMatching(/\(A\)$/), 0, 0);
+  });
+
   it('interpolates the left edge without adding a reading to hover or CSV', () => {
     const { chart, ctx, push, pointer } = mountChart();
     for (const offset of [0, 600, 1200, 1800, 2400, 3000]) push(offset);

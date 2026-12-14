@@ -17,7 +17,7 @@ async function update() {
     if (id !== page.id || page.start===0) { points = []; id=page.id; }
     points.push(...page.points);
     if (points.length<page.count) {source=undefined;return 0;}
-    source={source:page.source,live:page.live,points,updatedAt:page.updatedAt};
+    source={sessionId:id,source:page.source,live:page.live,points,updatedAt:page.updatedAt};
   } catch { source=undefined; }
   return 500;
 }

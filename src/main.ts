@@ -15,7 +15,8 @@ import { WebSocketTransport } from './serial/proxy';
 import { WebSerialTransport, webSerialSupported } from './serial/transport';
 import { loadSettings, loadTransportPrefs, saveSettings, saveTransportPrefs, type AppSettings } from './storage/settings';
 import { applyStatic, currentLang, setLang, t } from './i18n';
-import { fmtCurrSplit, fmtEnergy, fmtField, fmtVolt2 } from './ui/format';
+import { fmtPowerSplit, fmtCurrSplit, fmtEnergy, fmtField, fmtVolt2 } from './ui/format';
+import { emptyDeviceState } from './protocol/types';
 import { describeFrame } from './protocol/describe';
 import { FloatingKeypad } from './ui/keypad';
 import { uiGate } from './app/activity';
@@ -41,6 +42,8 @@ window.dps150.disconnect = async () => {
 // ---------- elements ----------
 const $btnConnect = $('#btn-connect') as HTMLButtonElement;
 const $btnDisconnect = $('#btn-disconnect') as HTMLButtonElement;
+const endShared = h('button', {type:'button', hidden:true, class:'danger'}, '结束共享采集');
+$btnDisconnect.after(endShared);
 const $btnLock = $('#btn-lock') as HTMLButtonElement;
 let panelLocked = true; // session enabled after connecting (= panel locked) by default
 const $btnOut = $('#btn-out') as HTMLButtonElement;
@@ -139,14 +142,17 @@ function fmtSetVal(v: number | undefined, isVolt: boolean): string {
 }
 
 function refreshMeters(): void {
-  const st = device.getState();
+  // Keep the historical trace but never display stale telemetry as live output.
+  const st = device.isOpen() ? device.getState() : emptyDeviceState();
   const tel = st.telemetry;
   const set = st.settings;
   meterEls.vout.val.textContent = fmtVolt2(tel.outputVoltage);
   const [iText, iUnit] = fmtCurrSplit(tel.outputCurrent);
   meterEls.iout.val.textContent = iText;
   if (meterEls.iout.unit) meterEls.iout.unit.textContent = iUnit;
-  meterEls.pout.val.textContent = fmtField(tel.outputPower, 'pout');
+  const [pText, pUnit] = fmtPowerSplit(tel.outputPower);
+  meterEls.pout.val.textContent = pText;
+  if (meterEls.pout.unit) meterEls.pout.unit.textContent = pUnit;
   const setVEl = document.getElementById('set-v');
   const setAEl = document.getElementById('set-a');
   if (setVEl) setVEl.textContent = `${fmtVolt2(set.voltageSet)} V`;
@@ -300,6 +306,10 @@ function refreshOutButton(): void {
 function setConnectedUi(on: boolean): void {
   $btnConnect.disabled = on;
   $btnDisconnect.disabled = !on;
+  const observing = on && monitor.observer;
+  $btnDisconnect.textContent = observing ? '退出查看' : t('conn.disconnect');
+  endShared.hidden = !observing;
+  if (observing) connectionNote.textContent = '正在查看已运行的只读采集。退出查看不会停止其他页面的采集。';
   $selTransport.disabled = on;
   $inProxy.disabled = on;
   const readOnly = on && $selTransport.value === 'local';
@@ -365,7 +375,7 @@ function buildPresetQuick(): void {
   render();
 }
 
-on($btnConnect, 'click', async () => {
+async function connectUi(restoreOnly=false) {
   if (!uiGate.canConnect()) {
     appendLog('warn', t('log.otherTask').replace('{label}', uiGate.current().label ?? t('log.know')));
     return;
@@ -377,8 +387,7 @@ on($btnConnect, 'click', async () => {
   $btnConnect.disabled = $selTransport.disabled = true;
   try {
     if (mode === 'local') {
-      await monitor.connect();
-      connected = true;
+      connected = await monitor.connect(restoreOnly);
       return;
     }
     if (mode === 'usb' && !webSerialSupported()) {
@@ -412,9 +421,10 @@ on($btnConnect, 'click', async () => {
     setConnectedUi(connected);
     uiGate.endConnecting();
   }
-});
+}
+on($btnConnect, 'click', () => void connectUi());
 
-on($btnDisconnect, 'click', async () => {
+async function disconnectUi(stopShared=false) {
   if (uiGate.isAuto()) {
     appendLog('info', t('log.stopAutoFirst').replace('{label}', uiGate.current().label ?? ''));
     uiGate.requestStop();
@@ -422,11 +432,18 @@ on($btnDisconnect, 'click', async () => {
   }
   $btnDisconnect.disabled = true;
   if ($selTransport.value === 'local') {
-    try { await monitor.stop(); explainMode(); }
-    catch { connectionNote.textContent='本机服务不可达，请检查设备是否已释放'; }
+    try { await monitor.stop(stopShared); explainMode(); }
+    catch (e) { connectionNote.textContent = (e as Error).message || '请检查设备是否已释放'; }
   }
   await device.disconnect();
   setConnectedUi(false);
+}
+on($btnDisconnect, 'click', () => void disconnectUi());
+on(endShared, 'click', async () => {
+  if (!monitor.observer) return;
+  if (await confirmDialog({title:'结束共享采集',body:'所有正在查看此会话的窗口都将停止接收采样，电源输出设定保持不变。',okText:'结束采集'})) {
+    if (monitor.observer) await disconnectUi(true);
+  }
 });
 
 // Panel lock toggle: locked = session enabled (panel not operable, web controls); unlocked = session closed (panel operable, web data stops).
@@ -752,6 +769,7 @@ const refreshBusy = (): void => {
 };
 uiGate.on(refreshBusy);
 device.on('state', refreshBusy);
+device.on('closed', () => setConnectedUi(false));
 
 // initial paint
 buildLamps();
@@ -762,3 +780,4 @@ refreshStatusbar();
 setConnectedUi(false);
 appendLog('info', t('log.ready'));
 applyStatic();
+if ($selTransport.value === 'local') void connectUi(true);

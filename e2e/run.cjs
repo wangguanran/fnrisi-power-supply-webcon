@@ -5,7 +5,7 @@ const execFile = require('node:util').promisify(require('node:child_process').ex
   const server = await preview({ preview: { host: '127.0.0.1', port: 4173 } });
   const [url] = server.resolvedUrls.local;
   try {
-    for (const file of ['smoke', 'scripts']) {
+    for (const file of ['smoke', 'power', 'scripts']) {
       const { stdout } = await execFile(process.execPath, [`e2e/${file}.cjs`], {
         env: { ...process.env, DPS150_PREVIEW_URL: url },
       });

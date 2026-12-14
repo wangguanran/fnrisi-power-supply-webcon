@@ -41,6 +41,10 @@ describe('shared local source',()=>{
     expect(next.id).not.toEqual(page.id);
     expect(next.start).toBe(0);
     expect(next.points).toHaveLength(3);
-    await session.stop();
+    await expect(session.stop(page.id)).rejects.toThrow('已切换');
+    await expect(session.stop('')).rejects.toThrow('已切换');
+    expect(session.status()).toMatchObject({id:next.id, live:true});
+    await session.stop(next.id);
+    expect(session.status().live).toBe(false);
   });
 });

@@ -3,7 +3,7 @@
 const { chromium } = require('playwright');
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ channel: process.env.DPS150_BROWSER_CHANNEL || undefined });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const errors = [];
   page.on('console', (m) => {
@@ -24,7 +24,7 @@ const { chromium } = require('playwright');
 
   // tab navigation to every section (should not throw; record tab mounts canvas etc.)
   const vis = {};
-  for (const tab of ['preset', 'sequence', 'scan', 'script', 'settings', 'meter']) {
+  for (const tab of ['analysis', 'mcp', 'records', 'preset', 'sequence', 'scan', 'protect', 'script', 'settings', 'meter']) {
     await page.click(`button[data-tab="${tab}"]`);
     await page.waitForTimeout(160);
     vis[tab] = await page.isVisible(`#tab-${tab}`);
@@ -64,7 +64,7 @@ const { chromium } = require('playwright');
   await page.screenshot({ path: '/tmp/dps150-smoke.png', fullPage: false });
   await browser.close();
 
-  const failed = errors.length > 0 || meterCount < 6 || title.indexOf('DPS-150') < 0 || !recordVisible || !zoomShown || !chartWindowPersisted || !vis.scan;
+  const failed = errors.length > 0 || meterCount < 6 || title.indexOf('DPS-150') < 0 || !recordVisible || !zoomShown || !chartWindowPersisted || !Object.values(vis).every(Boolean);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {
   console.error('SMOKE_CRASH', e);

@@ -1,4 +1,5 @@
 import { h, q } from '../ui/dom';
+import { fmtScaled } from '../ui/format';
 import type { PowerContext } from './context';
 import { parseCsv } from './csv';
 import { callTool, tools } from './tools';
@@ -12,6 +13,22 @@ const fmt = (v: number, digits = 3) =>
 
 interface Stage { name: string; start_s: number; end_s: number; sample_count: number; gap_before_s: number }
 interface Sample { time_s: number; voltage_v: number; current_ma: number; power_mw: number }
+interface ServiceStatus { id: string; count: number; opening?: boolean }
+
+// A local MCP client sees the server's session, not a Web Serial stream or an imported file.
+// Check again after the asynchronous lookup and bind the eventual call to the same session.
+export async function checkedSessionArgs(
+  args: object,
+  currentId: () => string | undefined,
+  status: () => Promise<ServiceStatus | undefined>,
+) {
+  const id = currentId();
+  const service = id ? await status() : undefined;
+  if (!id || !service || service.opening || service.id !== id || currentId() !== id || service.count < 2) {
+    throw Error('无法确认本机服务与当前数据来自同一次采集，未复制提问。请切换到「本机采样 · 只读」，或在「分析采样数据」中手动粘贴 CSV。');
+  }
+  return { ...args, session_id: id };
+}
 
 function table(labels: string[], rows: (string | HTMLElement)[][]) {
   return h('div', { class: 'mc-scroll' }, h('table', {},
@@ -28,6 +45,8 @@ export function mountMcp(root: HTMLElement, ctx: PowerContext): void {
   let tool = tools[0], offset = 0, raw = false;
   let result: Record<string, unknown> | undefined;
   let previousSource = '', previousSelection = '', visible = false, ready = false;
+  let follow: 'all' | 'recent' | 'fixed' = 'all';
+  let revision = 0;
 
   root.innerHTML = `
     <div class="mc-row mc-top">
@@ -46,6 +65,7 @@ export function mountMcp(root: HTMLElement, ctx: PowerContext): void {
             <div id="mc-endpoint" hidden><code>${localHost}/mcp</code> <button class="mc-small" data-mc="endpoint">复制地址</button></div>
             <p>独立 MCP 客户端读取本机采集服务最近一次记录。浏览器直连、历史回放和粘贴的数据不会自动同步。</p>
             <button data-mc="prompt">复制当前提问</button>
+            <p id="mc-prompt-note" role="status"></p>
           </div>
         </div>
       </aside>
@@ -61,7 +81,7 @@ export function mountMcp(root: HTMLElement, ctx: PowerContext): void {
                 <label id="mc-per-page">每页采样点<input id="mc-limit" type="number" min="1" max="200" value="20"></label>
               </div>
               <div class="mc-row mc-chips">
-                <button class="mc-small" data-mc="all">更新至全程</button>
+                <button class="mc-small" data-mc="all">跟随全程</button>
                 <button class="mc-small" data-mc="selection">分析页选区</button>
                 <button class="mc-small" data-mc="recent">最近 60 秒</button>
                 <span class="mc-sub" id="mc-span"></span>
@@ -94,7 +114,7 @@ export function mountMcp(root: HTMLElement, ctx: PowerContext): void {
   const stages = () => tool.name === 'list_test_stages';
   const fill = (a: number, b: number) => { from.value = String(a); to.value = String(b); };
 
-  async function checkService() {
+  async function checkService(): Promise<ServiceStatus | undefined> {
     const status = el('#mc-status');
     const refresh = button('refresh');
     el('#mc-endpoint').hidden = true;
@@ -109,10 +129,11 @@ export function mountMcp(root: HTMLElement, ctx: PowerContext): void {
       const res = await fetch('/api/status', { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(3500) });
       const s = await res.json();
       if (!res.ok || typeof s.live !== 'boolean' || !Number.isInteger(s.count) || typeof s.source !== 'string') throw Error();
-      const state = s.opening ? '正在连接' : s.live ? '采集中' : '未采集';
+      const state = s.opening ? '正在连接' : s.live ? '采集中' : s.count ? '采集已停止' : '未采集';
       status.textContent = `${new Date().toLocaleTimeString()} · ${state} · ${s.count} 点 · ${s.source}`;
       if (s.error) status.append(h('div', { class: 'mc-warning' }, String(s.error)));
       el('#mc-endpoint').hidden = false;
+      return s;
     } catch {
       status.textContent = '本机采集服务不可用。仍可在本页分析已有数据。';
     } finally {
@@ -153,8 +174,9 @@ export function mountMcp(root: HTMLElement, ctx: PowerContext): void {
           fmt(s.gap_before_s), h('button', { class: 'mc-small', 'data-stage-index': i, disabled: s.sample_count < 2 }, '计算功耗')])));
     } else if (Array.isArray(r.samples)) {
       const count = r.samples.length;
-      output.replaceChildren(table(['时间 (s)', '电压 (V)', '电流 (mA)', '功率 (mW)'],
-        r.samples.map((p: Sample) => [fmt(p.time_s, 6), fmt(p.voltage_v, 5), fmt(p.current_ma), fmt(p.power_mw)])),
+      output.replaceChildren(table(['时间 (s)', '电压 (V)', '电流', '功率'],
+        r.samples.map((p: Sample) => [fmt(p.time_s, 6), fmt(p.voltage_v, 5),
+          fmtScaled(p.current_ma, 'mA', 3).join(' '), fmtScaled(p.power_mw, 'mW', 3).join(' ')])),
         h('div', { class: 'mc-tail mc-row' }, `${count ? offset + 1 : 0} – ${offset + count} / ${r.sample_count} 点`,
           h('span', { class: 'spacer' }),
           h('button', { class: 'mc-small', 'data-mc': 'prev', disabled: offset === 0 }, '上一页'),
@@ -165,8 +187,10 @@ export function mountMcp(root: HTMLElement, ctx: PowerContext): void {
         ['峰值功率', 'peak_power_mw', 'mW'], ['平均电压', 'average_voltage_v', 'V'],
         ['累计能量', 'energy_mwh', 'mWh'], ['累计电量', 'charge_mah', 'mAh'],
       ];
-      output.replaceChildren(h('div', { class: 'mc-results mc-pad' }, ...metrics.map(([label, key, unit]) =>
-        h('div', {}, label, h('strong', {}, fmt(Number(r[key]), unit === 'mA' || unit === 'mW' ? 2 : 5), h('small', {}, ' ' + unit))))),
+      output.replaceChildren(h('div', { class: 'mc-results mc-pad' }, ...metrics.map(([label, key, unit]) => {
+        const [number, scale] = fmtScaled(Number(r[key]), unit, unit === 'mA' || unit === 'mW' ? 2 : 5);
+        return h('div', {}, label, h('strong', {}, number, h('small', {}, ' ' + scale)));
+      })),
         h('div', { class: 'mc-tail' }, `${fmt(Number(r.duration_s))} 秒 · ${r.sample_count} 个采样点 · 时间加权平均 · 最大间隔 ${fmt(Number(r.max_gap_s))} 秒`));
     }
     if (r.warning) output.append(h('p', { class: 'mc-warning' }, String(r.warning)));
@@ -180,15 +204,32 @@ export function mountMcp(root: HTMLElement, ctx: PowerContext): void {
     return waveform() ? { ...range, offset, limit: Number(limit.value) } : range;
   }
 
+  async function copyPrompt(args: object) {
+    const note = el('#mc-prompt-note');
+    const version = revision;
+    button('prompt').disabled = true;
+    el('#mc-message').textContent = '';
+    el('#mc-fallback').hidden = true;
+    note.textContent = '';
+    try {
+      const params = pasted() ? args : await checkedSessionArgs(args, () => ctx.current().sessionId, checkService);
+      if (version !== revision || root.hidden) return;
+      const source = pasted() ? '以下采样数据' : '指定采集会话。若会话不匹配请停止，不要切换到其他记录';
+      await copy(`请用本机 DPS-150P MCP 工具 ${tool.name} 分析${source}。报告结果、单位及采样缺口。\n` + pretty(params));
+    } catch (e) {
+      if (version === revision) note.textContent = e instanceof Error ? e.message : String(e);
+    } finally {
+      button('prompt').disabled = false;
+    }
+  }
+
   function run(action = 'run') {
     try {
       const args = parameters();
       const value = callTool(tool.name, args, ctx.current());
       if (action === 'args') void copy(pretty(args));
-      else if (action === 'prompt') {
-        const source = pasted() ? '以下采样数据' : '本机采集服务的最近一次记录，请先核对数据来源和时间范围';
-        void copy(`请用本机 DPS-150P MCP 工具 ${tool.name} 分析${source}。报告结果、单位及采样缺口。\n` + pretty(args));
-      } else {
+      else if (action === 'prompt') void copyPrompt(args);
+      else {
         result = value;
         render();
       }
@@ -199,9 +240,11 @@ export function mountMcp(root: HTMLElement, ctx: PowerContext): void {
   }
 
   function reset() {
+    revision++;
     offset = 0;
     result = undefined;
     el('#mc-message').textContent = '';
+    el('#mc-prompt-note').textContent = '';
     el('#mc-fallback').hidden = true;
     render();
   }
@@ -226,21 +269,29 @@ export function mountMcp(root: HTMLElement, ctx: PowerContext): void {
 
   function update() {
     if (root.hidden) { visible = false; return; }
-    const points = ctx.points(), range = ctx.range(), source = ctx.source();
+    const { points, source, sessionId } = ctx.current(), range = ctx.range();
     const first = points[0]?.t, last = points[points.length - 1]?.t;
     const hasData = points.length >= 2;
     const selection = range?.join(',') ?? '';
-    const changed = previousSource !== source || previousSelection !== selection || ready !== hasData;
+    const sourceKey = sessionId || source;
+    const changed = previousSource !== sourceKey || previousSelection !== selection || ready !== hasData;
     const entering = !visible;
     if (entering && !button('refresh').disabled) void checkService();
     visible = true;
     ready = hasData;
-    previousSource = source;
+    previousSource = sourceKey;
     previousSelection = selection;
     el('#mc-span').textContent = ready ? `可用 ${fmt(first)} – ${fmt(last)} 秒 · ${points.length} 点` : '等待采样';
     button('selection').disabled = !ready || !range;
     button('all').disabled = button('recent').disabled = !ready;
-    if (!entering && !changed) return;
+    if (!entering && !changed) {
+      if (ready && follow !== 'fixed' && Number(to.value) !== last) {
+        fill(follow === 'recent' ? Math.max(first, last - 60) : first, last);
+        if (!pasted()) run();
+      }
+      return;
+    }
+    follow = range ? 'fixed' : 'all';
     if (range) fill(...range);
     else if (ready) fill(first, last);
     else from.value = to.value = '';
@@ -248,7 +299,10 @@ export function mountMcp(root: HTMLElement, ctx: PowerContext): void {
     if (entering || !pasted()) choose(entering || selection ? tools[0] : tool);
   }
 
-  root.addEventListener('input', reset);
+  root.addEventListener('input', e => {
+    if (e.target === from || e.target === to || e.target === limit) follow = 'fixed';
+    reset();
+  });
   root.addEventListener('click', e => {
     const b = (e.target as HTMLElement).closest('button');
     if (!b || b.disabled) return;
@@ -257,6 +311,7 @@ export function mountMcp(root: HTMLElement, ctx: PowerContext): void {
     if (entry) { choose(entry); return; }
     if (stageIndex !== undefined) {
       const s = (result?.stages as Stage[])[Number(stageIndex)];
+      follow = 'fixed';
       fill(s.start_s, s.end_s);
       choose(tools[0]);
       return;
@@ -279,11 +334,13 @@ export function mountMcp(root: HTMLElement, ctx: PowerContext): void {
       case 'json': case 'summary': raw = mc === 'json'; render(); break;
       case 'example': data.value = example; reset(); break;
       case 'prev': case 'next':
+        follow = 'fixed';
         offset = mc === 'next' ? Number(result?.next_offset) : Math.max(0, offset - Number(limit.value));
         run();
         break;
       case 'selection': case 'all': case 'recent': {
         const points = ctx.points(), first = points[0].t, last = points[points.length - 1].t;
+        follow = mc === 'selection' ? 'fixed' : mc;
         if (mc === 'selection') fill(...ctx.range()!);
         else fill(mc === 'recent' ? Math.max(first, last - 60) : first, last);
         reset();
