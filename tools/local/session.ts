@@ -2,6 +2,7 @@ import type { DeviceState } from '../../src/protocol/types';
 import type { PowerPoint } from '../../src/power/stats';
 import type { PowerSource } from '../../src/power/tools';
 import { randomUUID } from 'node:crypto';
+import { isCaptureRate, type CaptureRate } from '../../src/power/rates';
 import { capture } from './device';
 import { findPort } from './port';
 
@@ -16,6 +17,8 @@ export class LocalSession {
   private opening = false;
   private pendingId = '';
   private source = '尚未采集';
+  private rateHz: CaptureRate = 0;
+  private pendingRate: CaptureRate = 0;
 
   constructor(private readonly log: (message: string) => void = console.error) {}
 
@@ -24,15 +27,24 @@ export class LocalSession {
   }
   status() {
     const {live, source, updatedAt} = this.snapshot();
-    return {id: this.id, pendingId:this.opening ? this.pendingId : undefined, opening: this.opening, live, source, count:this.points.length, updatedAt, error:this.error};
+    const count = this.points.length;
+    const duration = count > 1 ? this.points[count - 1].t - this.points[0].t : 0;
+    return {
+      id: this.id, pendingId: this.opening ? this.pendingId : undefined, opening: this.opening,
+      live, source, count, updatedAt, error: this.error,
+      rateHz: this.opening ? this.pendingRate : this.rateHz,
+      receivedHz: !this.opening && duration > 0 ? (count - 1) / duration : null,
+    };
   }
   read(id: string, offset: number) {
     const start = id === this.id && offset <= this.points.length ? offset : 0;
     const state = this.state && { ...this.state, lastSnapshot: undefined };
     return {...this.status(), state, start, lastTime: this.points.at(-1)?.t, points:this.points.slice(start, start+5000)};
   }
-  async start() {
+  async start(rateHz: CaptureRate = 0) {
+    if (!isCaptureRate(rateHz)) throw Error('不支持的采样频率');
     if (this.task || this.opening) throw Error('已有采集会话');
+    this.pendingRate = rateHz;
     this.opening = true;
     this.pendingId = randomUUID();
     this.error = '';
@@ -45,13 +57,14 @@ export class LocalSession {
         if (!state.connected) return;
         this.points = [];
         this.id = this.pendingId;
-        this.source = (state.info.modelName ?? 'DPS-150') + ' · 本机 USB · '+new Date().toLocaleString('zh-CN',{hour12:false});
+        this.rateHz = rateHz;
+        this.source = (state.info.modelName ?? 'DPS-150') + ' · 本机 USB · '+(rateHz ? rateHz+' Hz · ' : '')+new Date().toLocaleString('zh-CN',{hour12:false});
         this.updatedAt = 0;
         ready = true;
         this.opening = false;
       };
       this.task = capture({
-        port, baud: Number(process.env.DPS_BAUD ?? 115200), signal: abort.signal, log:this.log,
+        port, rateHz, baud: Number(process.env.DPS_BAUD ?? 115200), signal: abort.signal, log:this.log,
         onState: state => {
           if (!ready) confirm(state);
           if (ready) this.state = state;

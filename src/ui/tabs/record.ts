@@ -99,7 +99,7 @@ export function initRecordTab(root: HTMLElement, opts: RecordTabOptions): void {
     if (!zoomed.isConnected) $window.append(zoomed);
     zoomed.selected = true;
   });
-  device.on('measurement', (s) => chart.push(s));
+  device.on('measurement', (s) => chart.push(s, 'measurement'));
 
   // --- chart legend: each item is a visibility toggle button; primary-axis series selected independently; config persisted ---
   if (Array.isArray(prefs.visible)) {

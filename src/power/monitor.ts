@@ -1,16 +1,19 @@
 import type { DeviceController } from '../device/controller';
 import type { DeviceState } from '../protocol/types';
+import type { CaptureRate } from './rates';
 import type { PowerPoint } from './stats';
 import type { initPower } from './dashboard';
 
 interface Page {
+  rateHz: CaptureRate; receivedHz: number | null;
   id:string; pendingId?:string; opening:boolean; live:boolean; error:string; state?:DeviceState;
   start:number; lastTime?:number; count:number; points:PowerPoint[]; updatedAt:number; source:string;
 }
 
-async function request(path:string, post=false, id=''):Promise<Page> {
+async function request(path:string, post=false, id='', rateHz: CaptureRate = 0):Promise<Page> {
   const response = await fetch('/api/'+path,{
-    method:post?'POST':'GET',headers:{'X-DPS-Monitor':'1','X-DPS-Session':id},
+    method:post?'POST':'GET',headers:{'X-DPS-Monitor':'1','X-DPS-Session':id,
+      ...(rateHz ? {'X-DPS-Rate-Hz':String(rateHz)} : {})},
     cache:'no-store',signal:AbortSignal.timeout(8000),redirect:'error',
   });
   if (!response.headers.get('content-type')?.includes('application/json')) throw Error('请使用本机控制台启动采集');
@@ -19,7 +22,9 @@ async function request(path:string, post=false, id=''):Promise<Page> {
   return data;
 }
 
-export function localMonitor(device:DeviceController, power:ReturnType<typeof initPower>, finish:(error:string)=>void) {
+export function localMonitor(device:DeviceController, power:ReturnType<typeof initPower>, finish:(error:string)=>void,
+  showRate?: (rateHz: CaptureRate, receivedHz: number | null, live: boolean) => void) {
+  let epochMs: number | undefined;
   let generation=0;
   let timer:number|undefined;
   let id='', offset=0, initial=true, owner=false, active=false;
@@ -33,6 +38,7 @@ export function localMonitor(device:DeviceController, power:ReturnType<typeof in
       if (token!==generation) return false;
       if (data.opening) {
         if (data.pendingId!==id) throw Error('采集会话已切换');
+        showRate?.(data.rateHz, null, true);
         return true;
       }
       if (!id || data.id!==id || data.start!==offset) throw Error(data.error || '采集会话已切换，请重新连接');
@@ -44,16 +50,19 @@ export function localMonitor(device:DeviceController, power:ReturnType<typeof in
       if (data.state && (data.live || device.readOnly)) {
         const frames = history ? (more ? [] : data.points.slice(-1)) : data.points;
         for (const point of frames) {
-          const ms = data.updatedAt - ((data.lastTime ?? data.points.at(-1)?.t ?? point.t)-point.t)*1000;
+          // Keep one time origin across pages. Rounding each batch to wall time can reorder 1 ms samples.
+          epochMs ??= data.updatedAt - (data.lastTime ?? data.points.at(-1)!.t) * 1000;
+          const ms = epochMs + point.t * 1000;
           device.monitor({...data.state,connected:true,telemetry:{
             ...data.state.telemetry,ts:ms, outputVoltage:point.v, outputCurrent:point.ma/1000,
             outputPower:point.v*point.ma/1000,
-          }},true);
+          }},true,Boolean(data.rateHz));
         }
         if (!more) device.monitor({...data.state,connected:true},false);
       }
       if (data.points.length) power.append(data.points,data.updatedAt);
       if (!more) {
+        showRate?.(data.rateHz, data.receivedHz, data.live && !closing);
         initial=false;
         if (!data.live && !closing && active) throw Error(data.error || '本机采集已结束');
         return data.live;
@@ -86,14 +95,14 @@ export function localMonitor(device:DeviceController, power:ReturnType<typeof in
   }
 
   // Restoring an existing session on page load never opens the serial device.
-  async function connect(restoreOnly=false) {
+  async function connect(restoreOnly=false, rateHz: CaptureRate = 0) {
     const token=++generation;
     const status=await request('status');
     if (token!==generation) return false;
     const attached=status.live || status.opening;
     if (restoreOnly && !attached && !status.count) return false;
     const starting=!restoreOnly && !attached;
-    const current=starting ? await request('connect',true) : status;
+    const current=starting ? await request('connect',true,'',rateHz) : status;
     const session=current.pendingId || current.id;
     // A script can cancel while the service is still opening the port.
     if (token!==generation) {
@@ -103,6 +112,7 @@ export function localMonitor(device:DeviceController, power:ReturnType<typeof in
     owner=starting;
     id=session;
     offset=0;
+    epochMs=undefined;
     initial=true;
     active=owner || attached;
     try {

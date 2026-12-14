@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GROUP, HEADER_RX, HEADER_TX, REG } from '../../src/protocol/const';
 import { GOLDEN_FF } from '../../src/protocol/fixtures';
 import { encodeFrame, float32Bytes, parseFrame } from '../../src/protocol/frame';
+import type { CaptureRate } from '../../src/power/rates';
 import { capture } from './device';
 
 class MockSerial extends EventEmitter {
@@ -29,13 +30,26 @@ vi.mock('node:timers/promises', () => ({ setTimeout: (ms: number) => new Promise
 const sample = (v: number, a: number) => Buffer.concat([float32Bytes(v), float32Bytes(a), float32Bytes(v * a)]);
 const model = () => serial.receive(REG.MODEL_NAME, Buffer.from('DPS-150P\0'));
 
-function start() {
+function start(rateHz?: CaptureRate) {
   const ac = new AbortController();
   const opts = {
-    port: 'MOCK', baud: 115200, signal: ac.signal, log: vi.fn(), onPoint: vi.fn(), onState: vi.fn(),
+    port: 'MOCK', baud: 115200, rateHz, signal: ac.signal, log: vi.fn(), onPoint: vi.fn(), onState: vi.fn(),
   };
   const result = capture(opts);
   return { ac, opts, result };
+}
+
+function polls() { return serial.frames.filter(frame => frame[2] === REG.MEAS); }
+
+async function initialize() {
+  await vi.advanceTimersByTimeAsync(410);
+  serial.receive(REG.IDENT, Uint8Array.of(1));
+  model();
+  serial.receive(REG.HW_VERSION, Buffer.from('V1.0'));
+  serial.receive(REG.FW_VERSION, Buffer.from('V1.6'));
+  serial.receive(REG.SNAPSHOT, GOLDEN_FF);
+  expect(polls()).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(440);
 }
 
 beforeEach(() => {
@@ -46,6 +60,105 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe('read-only local device capture', () => {
+  it.each([20, 100, 500, 1000] as const)('schedules one GET C3 per requested period at %i Hz', async rate => {
+    const { ac, result, opts } = start(rate);
+    await initialize();
+    expect(polls()).toHaveLength(1);
+    expect(Array.from(polls()[0])).toEqual([0xf1, 0xa1, 0xc3, 1, 0, 0xc4]);
+    for (let i = 1; i <= 4; i++) {
+      serial.receive(REG.MEAS, sample(4, 0.125));
+      await vi.advanceTimersByTimeAsync(1000 / rate - 1);
+      expect(polls()).toHaveLength(i);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(polls()).toHaveLength(i + 1);
+    }
+    expect(opts.onPoint).toHaveBeenCalledTimes(4);
+    ac.abort();
+    await result;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(polls()).toHaveLength(5);
+    expect(serial.frames.at(-1)).toEqual(encodeFrame(HEADER_TX, GROUP.SESSION, 0, 0));
+    expect(serial.close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('never queues catch-up requests, and only a valid synchronized C3 frees the next slot', async () => {
+    const { ac, result, opts } = start(1000);
+    await initialize();
+    await vi.advanceTimersByTimeAsync(200);
+    serial.receive(REG.MEAS, sample(4, NaN));
+    serial.receive(REG.MEAS, sample(4, 0.125).subarray(0, 8));
+    serial.receive(REG.TEMP, float32Bytes(33));
+    serial.receive(REG.SNAPSHOT, GOLDEN_FF);
+    const bad = encodeFrame(HEADER_RX, GROUP.READ, REG.MEAS, sample(4, 0.125));
+    bad[bad.length - 1] ^= 1;
+    serial.emit('data', bad);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(polls()).toHaveLength(1);
+    expect(opts.onPoint).not.toHaveBeenCalled();
+    const ok = encodeFrame(HEADER_RX, GROUP.READ, REG.MEAS, sample(4, 0.125));
+    serial.emit('data', Buffer.concat([ok, ok]));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(opts.onPoint).toHaveBeenCalledTimes(2);
+    expect(polls()).toHaveLength(2);
+    ac.abort();
+    await result;
+  });
+
+  it('waits for the write callback even if a push arrives first', async () => {
+    const { ac, result } = start(100);
+    let release!: () => void;
+    const write = serial.write.bind(serial);
+    serial.write = (frame, cb) => {
+      if (frame[2] === REG.MEAS && !release) {
+        release = cb;
+        serial.frames.push(frame);
+      } else write(frame, cb);
+    };
+    await initialize();
+    serial.receive(REG.MEAS, sample(4, 0));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(polls()).toHaveLength(1);
+    release();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(polls()).toHaveLength(2);
+    ac.abort();
+    await result;
+  });
+
+  it('times out a stalled request and closes cleanly without retrying', async () => {
+    const { result } = start(500);
+    const timeout = expect(result).rejects.toThrow('C3');
+    await initialize();
+    await vi.advanceTimersByTimeAsync(5000);
+    await timeout;
+    expect(polls()).toHaveLength(1);
+    expect(serial.drain).toHaveBeenCalledOnce();
+    expect(serial.close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rejects non-preset rates before opening and rejects the non-P model before polling', async () => {
+    await expect(start(999 as CaptureRate).result).rejects.toThrow('频率');
+    expect(factory).not.toHaveBeenCalled();
+    const { result } = start(20);
+    await vi.advanceTimersByTimeAsync(1);
+    serial.receive(REG.MODEL_NAME, Buffer.from('DPS-150'));
+    await expect(result).rejects.toThrow('DPS-150P');
+    expect(polls()).toHaveLength(0);
+    expect(serial.close).toHaveBeenCalledOnce();
+  });
+
+  it('defaults to unsolicited telemetry without active polling', async () => {
+    const { result, ac } = start();
+    await initialize();
+    serial.receive(REG.MEAS, sample(4, 0));
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(polls()).toHaveLength(0);
+    ac.abort();
+    await result;
+  });
+
   it('locks the port, queries only approved registers, and releases the session on abort', async () => {
     const { ac, opts, result } = start();
     await vi.advanceTimersByTimeAsync(410);

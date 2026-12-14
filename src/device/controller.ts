@@ -77,7 +77,8 @@ export class DeviceController {
   get sessionNumber(): number { return this.session; }
   get readOnly(): boolean { return this.monitoring; }
 
-  monitor(state: DeviceState, measured: boolean): void {
+  // Batch readers deliver every measurement quietly, then refresh the UI once per batch.
+  monitor(state: DeviceState, measured: boolean, quiet = false): void {
     if (!this.monitoring) {
       if (this.transport && !this.recovering) throw Error('当前已通过其他方式连接');
       this.invalidate();
@@ -85,10 +86,10 @@ export class DeviceController {
     }
     this.monitoring = state.connected;
     Object.assign(this.state, state);
-    this.emitState();
+    if (!quiet) this.emitState();
     if (measured) {
       this.emit('measurement', this.state);
-      this.emit('telemetry', this.state);
+      if (!quiet) this.emit('telemetry', this.state);
     }
   }
 

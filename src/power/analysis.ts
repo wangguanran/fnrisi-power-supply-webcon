@@ -67,7 +67,9 @@ function renderPlot(el: HTMLElement, points: readonly PowerPoint[], metric: Metr
   max += pad;
   const y = (n: number) => top + (bottom - top) * (max - n) / (max - min);
   const tick = Math.max(0, 1 + Math.ceil(-Math.log10(scale * (max - min) / 5)));
-  const steps = Math.max(1, Math.min(10, Math.floor((right - left) / (last > 3600 ? 104 : 82))));
+  // Short high-rate runs show milliseconds. Leave room for the right-aligned final tick.
+  const labelWidth = last - first < 20 ? 118 : last >= 3600 ? 104 : 82;
+  const steps = Math.max(1, Math.min(10, Math.floor((right - left) / labelWidth)));
   let grid = '';
   for (let i = 0; i <= 5; i++) {
     const val = min + (max - min) * i / 5;

@@ -199,7 +199,7 @@ export class TelemetryChart {
     return this.primary;
   }
 
-  push(s: DeviceState): void {
+  push(s: DeviceState, source: 'telemetry' | 'measurement' = 'telemetry'): void {
     const now = s.telemetry.ts;
     if (this.paused || this.destroyed || !s.connected || !now || !Number.isFinite(now)) return;
     const values = this.defs.map((d) => {
@@ -208,7 +208,8 @@ export class TelemetryChart {
     });
     if (values.every((v) => v === undefined)) return;
     const last = this.ring[this.ring.length - 1];
-    if (last && now - last.t < 60 && values.every((v, i) => v === last.values[i])) return;
+    // The scan view also receives status updates. Each measurement frame is a distinct sample.
+    if (source === 'telemetry' && last && now - last.t < 60 && values.every((v, i) => v === last.values[i])) return;
     this.ring.push({ t: now, values });
     if (this.ring.length > MAX_POINTS) this.ring.splice(0, this.ring.length - MAX_POINTS);
   }

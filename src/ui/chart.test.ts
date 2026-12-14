@@ -230,6 +230,27 @@ describe('TelemetryChart time window', () => {
     expect(rows.at(-1)).toBe(`${new Date(baseTime + 2401).toISOString()},2401`);
   });
 
+  it('exports every 1 ms measurement even when all readings are identical', () => {
+    const { chart } = mountChart(['vout', 'iout', 'pout']);
+    const expected = Array.from({length: 1201}, (_, i) => {
+      const ts = baseTime + i;
+      chart.push({
+        ...emptyDeviceState(), connected: true,
+        telemetry: { ts, outputVoltage: 4, outputCurrent: 0.125, outputPower: 0.5 },
+      }, 'measurement');
+      return `${new Date(ts).toISOString()},4,0.125,0.5`;
+    });
+    expect(chart.exportCsv().trim().split('\r\n').slice(1)).toEqual(expected);
+  });
+
+  it('continues to coalesce redundant status updates in the scan view', () => {
+    const { chart, push } = mountChart();
+    for (const offset of [0, 1, 59, 60]) push(offset, 4);
+    expect(chart.exportCsv().trim().split('\r\n').slice(1)).toEqual([
+      `${new Date(baseTime).toISOString()},4`, `${new Date(baseTime + 60).toISOString()},4`,
+    ]);
+  });
+
   it('ignores state changes without readings and resumes follow after clearing history', () => {
     const { chart, push } = mountChart();
     chart.push({ ...emptyDeviceState(), connected: true });

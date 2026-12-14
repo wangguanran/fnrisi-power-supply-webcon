@@ -20,8 +20,11 @@ function setup(...replies: unknown[]) {
   vi.useFakeTimers();
   vi.stubGlobal('window', globalThis);
   const requests: string[] = [];
+  const rates: (string | null)[] = [];
   vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
-    const id = new Headers(init.headers).get('X-DPS-Session');
+    const headers = new Headers(init.headers);
+    rates.push(headers.get('X-DPS-Rate-Hz'));
+    const id = headers.get('X-DPS-Session');
     requests.push(`${init.method} ${path}${id ? ' ' + id : ''}`);
     if (!replies.length) throw Error('Unexpected request ' + path);
     return Response.json(await replies.shift());
@@ -32,8 +35,9 @@ function setup(...replies: unknown[]) {
   const rows: PowerPoint[] = [];
   const power = { reset: vi.fn(), append: (batch: PowerPoint[]) => { rows.push(...batch); } };
   const finish = vi.fn();
-  const monitor = localMonitor(device, power, finish);
-  return { monitor, requests, rows, frames, finish, device, reset: power.reset };
+  const showRate = vi.fn();
+  const monitor = localMonitor(device, power, finish, showRate);
+  return { monitor, requests, rates, showRate, rows, frames, finish, device, reset: power.reset };
 }
 
 afterEach(() => {
@@ -42,6 +46,29 @@ afterEach(() => {
 });
 
 describe('local console monitoring', () => {
+  it('sends the target only on connect and keeps sub-ms points ordered across batches', async () => {
+    const data = (start: number) => ({
+      ...page(start, start + 2), count: start + 2, rateHz: 1000, receivedHz: 800,
+      updatedAt: 10000 + start, lastTime: start ? .0032 : .0019,
+      points: [0, 1].map(i => ({ ...points[i], t: [0, .0019, .0021, .0032][start + i] })),
+    });
+    const { monitor, rates, frames, rows, showRate } = setup(idle, session, data(0), data(2));
+    await monitor.connect(false, 1000);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(rates).toEqual([null, '1000', null, null]);
+    expect(rows.map(p => p.t)).toEqual([0, .0019, .0021, .0032]);
+    expect(frames[1] - frames[0]).toBeCloseTo(.2, 6);
+    expect(showRate).toHaveBeenLastCalledWith(1000, 800, true);
+  });
+
+  it('attaches to the running rate without sending the observer preference', async () => {
+    const { monitor, rates, showRate } = setup(session, { ...page(0, 4), rateHz: 20, receivedHz: 19.8 });
+    await monitor.connect(true, 500);
+    expect(monitor.observer).toBe(true);
+    expect(rates).toEqual([null, null]);
+    expect(showRate).toHaveBeenCalledWith(20, 19.8, true);
+  });
+
   it('stops only its own session, drains all trailing pages and matches the final MCP summary', async () => {
     const { monitor, requests, rows, frames, finish } = setup(
       idle, session, page(0, 2, 2), { ...session, live: false }, page(2, 3, 4, false), page(3, 4, 4, false),

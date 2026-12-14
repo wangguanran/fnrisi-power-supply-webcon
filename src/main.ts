@@ -2,6 +2,7 @@
 import './style.css';
 import './console.css';
 import { initPower } from './power/dashboard';
+import { CAPTURE_RATES, isCaptureRate, type CaptureRate } from './power/rates';
 import { localMonitor } from './power/monitor';
 import { createApi } from './api/facade';
 import { DeviceController } from './device/controller';
@@ -81,16 +82,32 @@ const $chkScroll = dbgWin.querySelector('#chk-logscroll') as HTMLInputElement;
 
 const transportPrefs = loadTransportPrefs();
 const localAvailable = location.origin === 'http://127.0.0.1:4188';
-const connectionNote = h('div', {id:'connect-note', role:'status'});
-$('.topbar').after(connectionNote);
+const connectionNote = h('span', { role: 'status' });
+const receivedRate = h('span', { id: 'received-rate' });
+const noteBar = h('div', { id: 'connect-note' }, connectionNote, receivedRate);
+$('.topbar').after(noteBar);
+const rateSelect = h('select', { id: 'sel-rate', title: t('conn.rateHint') },
+  ...CAPTURE_RATES.map(hz => h('option', { value: hz },
+    hz ? hz + ' Hz · ' + (1000 / hz) + ' ms' + (hz === 1000 ? t('conn.experimental') : '') : t('conn.push'))));
+const rateControl = h('label', { id: 'rate-control' }, t('conn.rate'), rateSelect);
+$selBaud.after(rateControl);
+let preferredRate: CaptureRate = isCaptureRate(transportPrefs.rateHz) ? transportPrefs.rateHz : 0;
+function showRate(rateHz: CaptureRate, receivedHz: number | null, live: boolean) {
+  if (live && isCaptureRate(rateHz)) rateSelect.value = String(rateHz);
+  const target = rateHz ? rateHz + ' Hz' : t('conn.push');
+  receivedRate.textContent = receivedHz == null ? '' :
+    (live ? '' : t('conn.lastRate')) + target + ' · ' + t('conn.measured') + ' ' +
+    receivedHz.toFixed(receivedHz < 10 ? 2 : 1) + ' ' + t('conn.fps');
+}
 if (!localAvailable) $selTransport.querySelector('option[value="local"]')?.remove();
 $selTransport.value = localAvailable && !new URLSearchParams(location.search).has('proxy') ?
   'local' : transportPrefs.mode === 'local' ? 'usb' : transportPrefs.mode;
 function explainMode() {
   const local = $selTransport.value === 'local';
   $selBaud.hidden = local;
-  connectionNote.textContent = local ?
-    '本机只读采样与 MCP 共享数据。连接期间设备面板会锁定，断开后恢复。切到 USB 直连可手动控制。' : '';
+  rateControl.hidden = !local;
+  noteBar.hidden = !local;
+  connectionNote.textContent = local ? t('conn.readNote') : '';
 }
 explainMode();
 $inProxy.value = transportPrefs.wsUrl;
@@ -163,7 +180,7 @@ function refreshMeters(): void {
   const lim = st.limits;
   const note = document.getElementById('limit-note');
   if (note) {
-    const per = st.telemetryPeriodMs ? t('limit.note.push').replace('{ms}', String(st.telemetryPeriodMs)) : '';
+    const per = !device.readOnly && st.telemetryPeriodMs ? t('limit.note.push').replace('{ms}', String(st.telemetryPeriodMs)) : '';
     note.textContent =
       (lim.maxVoltage !== undefined || lim.maxCurrent !== undefined
         ? t('limit.note.upper').replace('{v}', fmt(lim.maxVoltage, 2)).replace('{a}', fmt(lim.maxCurrent, 3)) + ' '
@@ -310,6 +327,8 @@ function setConnectedUi(on: boolean): void {
   $btnDisconnect.textContent = observing ? '退出查看' : t('conn.disconnect');
   endShared.hidden = !observing;
   if (observing) connectionNote.textContent = '正在查看已运行的只读采集。退出查看不会停止其他页面的采集。';
+  rateSelect.disabled = on;
+  if (!on) rateSelect.value = String(preferredRate);
   $selTransport.disabled = on;
   $inProxy.disabled = on;
   const readOnly = on && $selTransport.value === 'local';
@@ -384,10 +403,11 @@ async function connectUi(restoreOnly=false) {
   const mode = $selTransport.value;
   let connected = false;
   explainMode();
-  $btnConnect.disabled = $selTransport.disabled = true;
+  $btnConnect.disabled = $selTransport.disabled = rateSelect.disabled = true;
   try {
     if (mode === 'local') {
-      connected = await monitor.connect(restoreOnly);
+      receivedRate.textContent = '';
+      connected = await monitor.connect(restoreOnly, preferredRate);
       return;
     }
     if (mode === 'usb' && !webSerialSupported()) {
@@ -413,6 +433,7 @@ async function connectUi(restoreOnly=false) {
     await device.refreshSnapshot();
     connected = true;
   } catch (err) {
+    noteBar.hidden = false;
     connectionNote.textContent = (err as Error).message;
     if (mode === 'local') await monitor.stop().catch(()=>undefined);
     appendLog('error', t('log.connectFailed').replace('{e}', (err as Error).message));
@@ -561,14 +582,23 @@ on($('#btn-logclear'), 'click', () => {
 });
 
 // connection transport switch
+function rememberTransport() {
+  saveTransportPrefs({ mode: $selTransport.value as 'usb' | 'ws' | 'local',
+    wsUrl: $inProxy.value.trim() || 'ws://127.0.0.1:8787', rateHz: preferredRate });
+}
+on(rateSelect, 'change', () => {
+  const hz = Number(rateSelect.value);
+  if (isCaptureRate(hz)) {
+    preferredRate = hz;
+    rememberTransport();
+  }
+});
 on($selTransport, 'change', () => {
   explainMode();
   $inProxy.hidden = $selTransport.value !== 'ws';
-  saveTransportPrefs({ mode: $selTransport.value as 'usb' | 'ws' | 'local', wsUrl: $inProxy.value.trim() || 'ws://127.0.0.1:8787' });
+  rememberTransport();
 });
-on($inProxy, 'change', () => {
-  saveTransportPrefs({ mode: $selTransport.value as 'usb' | 'ws' | 'local', wsUrl: $inProxy.value.trim() });
-});
+on($inProxy, 'change', rememberTransport);
 
 // ---------- tab content modules ----------
 // curve/record embedded into the dashboard page (merged single page); each tab init wrapped defensively, errors logged instead of silent blank
@@ -618,7 +648,8 @@ const monitor = localMonitor(device,power,message=>{
   setConnectedUi(false);
   appendLog('warn',message);
   connectionNote.textContent=message;
-});
+  receivedRate.textContent = '';
+}, showRate);
 
 // ---------- output control: step / common steps / virtual keypad ----------
 const $decV = $('#dec-v') as HTMLButtonElement;

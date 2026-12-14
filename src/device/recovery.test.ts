@@ -36,6 +36,45 @@ describe('Web Serial recovery lifecycle', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
+  it('delivers each quiet sample to measurement listeners and refreshes the UI once per batch', async () => {
+    const device = new DeviceController();
+    const state = vi.fn(), telemetry = vi.fn();
+    const samples: number[] = [];
+    device.on('state', state);
+    device.on('telemetry', telemetry);
+    device.on('measurement', s => samples.push(s.telemetry.ts));
+    const incoming = { ...emptyDeviceState(), connected: true };
+    for (let i = 1; i <= 1000; i++) {
+      incoming.telemetry = { ts: i, outputVoltage: 4, outputCurrent: i / 1000 };
+      device.monitor(incoming, true, true);
+      if (i === 1) {
+        expect(device.isOpen()).toBe(true);
+        expect(device.readOnly).toBe(true);
+      }
+    }
+    expect(samples).toEqual(Array.from({length: 1000}, (_, i) => i + 1));
+    expect(device.getState().telemetry.outputCurrent).toBe(1);
+    expect(state).not.toHaveBeenCalled();
+    expect(telemetry).not.toHaveBeenCalled();
+    await expect(device.connect(new MemoryPort())).rejects.toThrow('只读');
+    await expect(device.setVoltage(5)).rejects.toThrow('只读');
+    device.monitor(incoming, false);
+    expect(state).toHaveBeenCalledOnce();
+    expect(samples).toHaveLength(1000);
+    expect(telemetry).not.toHaveBeenCalled();
+    device.monitor(incoming, true);
+    expect(state).toHaveBeenCalledTimes(2);
+    expect(samples).toHaveLength(1001);
+    expect(telemetry).toHaveBeenCalledOnce();
+  });
+
+  it('does not let quiet samples replace an active writable transport', async () => {
+    const { device } = await start();
+    expect(() => device.monitor({...emptyDeviceState(), connected:true}, true, true)).toThrow('其他方式连接');
+    expect(device.readOnly).toBe(false);
+    expect(device.isOpen()).toBe(true);
+  });
+
   it('keeps the session across recovery but discards partial frames and stale callbacks', async () => {
     const { device, port } = await start();
     const measured = vi.fn();

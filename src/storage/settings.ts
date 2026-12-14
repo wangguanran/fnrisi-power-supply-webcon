@@ -1,3 +1,4 @@
+import type { CaptureRate } from '../power/rates';
 // localStorage-backed app configuration and recipes with safe, undo-friendly access.
 // Recipes: JSON bundles of {presets, protections, brightness, ...}. Stored under one key;
 // destructive ops require explicit confirm at the UI layer, here we just keep an undo slot.
@@ -135,6 +136,7 @@ export function undoRecipeOp(): RecipeV1 | null {
 }
 
 export interface TransportPrefs {
+  rateHz?: CaptureRate;
   mode: 'usb' | 'ws' | 'local';
   wsUrl: string;
 }
@@ -159,7 +161,7 @@ export function loadTransportPrefs(): TransportPrefs {
 
 export function saveTransportPrefs(p: TransportPrefs): void {
   try {
-    localStorage.setItem('dps150.transport.v1', JSON.stringify({ mode: p.mode, wsUrl: p.wsUrl }));
+    localStorage.setItem('dps150.transport.v1', JSON.stringify({ mode: p.mode, wsUrl: p.wsUrl, rateHz: p.rateHz }));
   } catch {
     /* ignore */
   }

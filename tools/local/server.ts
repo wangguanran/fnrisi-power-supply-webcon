@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { stat, readFile } from 'node:fs/promises';
 import { resolve, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CAPTURE_RATES } from '../../src/power/rates';
 import { LocalSession } from './session';
 import { serveMcp } from './mcp';
 
@@ -38,8 +39,11 @@ const app = createServer(async(req,res) => {
         reply(403,{error:'请通过本机控制台操作'});return;
       }
       if (pathname === '/api/connect') {
+        const value = req.headers['x-dps-rate-hz'] ?? '0';
+        const rate = CAPTURE_RATES.find(hz => String(hz) === value);
+        if (rate === undefined) { reply(400, { error: '不支持的采样频率' }); return; }
+        await session.start(rate);
         seen = Date.now();
-        await session.start();
       } else await session.stop(String(req.headers['x-dps-session'] ?? ''));
       reply(200, session.status()); return;
     }

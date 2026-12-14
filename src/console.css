@@ -77,6 +77,11 @@ button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity:
   clip-path: inset(0 -100vmax);
 }
 .topbar { gap: 9px; padding: 16px 0 7px; min-height: 64px; }
+#rate-control { display: flex; align-items: center; gap: 8px; font-size: .875rem; color: var(--sec); }
+#sel-rate:disabled { opacity: .85; }
+#connect-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; }
+#received-rate { color: var(--mint); margin-left: auto; font-variant-numeric: tabular-nums; }
+#received-rate:empty { display: none; }
 .brand {
   display: flex;
   align-items: center;
@@ -467,6 +472,9 @@ section.panel.tabpage:is(#tab-meter, #tab-analysis, #tab-mcp, #tab-records) {
   #brand-model { font-size: .9rem; padding-left: 10px; }
   #btn-lock { grid-row: 1; grid-column: 3; justify-self: end; }
   #sel-transport { grid-column: span 2; }
+  #rate-control { grid-column: 1 / -1; }
+  #sel-rate { flex: 1; }
+  #received-rate { margin-left: 0; }
   #in-proxy, .topbar #btn-connect { grid-column: span 2; }
   .topbar #in-proxy:not([hidden]) { grid-column: 1 / -1; width: 100% !important; }
   .topbar #btn-disconnect { grid-column: 3; }
