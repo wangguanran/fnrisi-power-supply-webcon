@@ -37,7 +37,6 @@
   margin-bottom: var(--gap);
 }
 #tab-analysis .pa-wave { display: flex; flex-direction: column; }
-#tab-analysis .pa-range-label { font-size: .8125rem; color: var(--muted); }
 #tab-analysis .pa-viewbar {
   display: flex;
   align-items: center;
@@ -47,22 +46,15 @@
   color: var(--sec);
   font-size: .8125rem;
 }
-#tab-analysis .pa-viewbar .pa-seg { padding: 2px; }
-#tab-analysis .pa-viewbar .pa-seg button { min-height: 26px; padding: 0 9px; }
-#tab-analysis .pa-size { display: flex; align-items: center; gap: 0; }
-#tab-analysis .pa-size::before { content: "视窗"; margin-right: 8px; }
-#tab-analysis .pa-size button { font-size: 1rem; width: 32px; min-height: 32px; padding: 0; border-radius: 7px 0 0 7px; }
-#tab-analysis .pa-size select {
-  min-height: 32px; padding: 0 5px; font-size: inherit; border-radius: 0; border-inline: none;
-  text-align: center; max-width: 105px; field-sizing: content; min-width: 75px;
-}
-#tab-analysis .pa-size button:last-child { border-radius: 0 7px 7px 0; }
+#tab-analysis .pa-zoom { display: flex; }
+#tab-analysis .pa-zoom button { font-size: 1rem; width: 34px; min-height: 34px; padding: 0; border-radius: 7px 0 0 7px; }
+#tab-analysis .pa-zoom button:last-child { border-radius: 0 7px 7px 0; margin-left: -1px; }
 #tab-analysis .pa-viewbar > button { font-size: inherit; min-height: 32px; padding: 0 10px; }
 #tab-analysis [data-do=clear-selection] { color: var(--signal); border-color: var(--signal); }
 #tab-analysis [data-do=follow].pinned { color: var(--mint); background: var(--active); border-color: var(--mint); }
 #tab-analysis .pa-tail { color: var(--signal); font: .875rem var(--mono); }
 #tab-analysis .pa-tail::before { content: "●"; margin-right: 6px; font-size: .75rem; }
-#tab-analysis .pw-editor { padding: 12px var(--pad); border-bottom: 1px solid var(--thin); justify-content: end; }
+#tab-analysis .pw-editor { padding: 12px var(--pad); border-bottom: 1px solid var(--thin); }
 #tab-analysis .pa-seg {
   display: flex;
   gap: 2px;
@@ -91,12 +83,11 @@
   position: relative;
   flex: 1 0 288px;
   margin: 8px 12px 6px;
-  cursor: grab;
+  cursor: crosshair;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
 }
-#tab-analysis .pa-graph[data-mode=select] { cursor: crosshair; }
 #tab-analysis .pa-graph.panning { cursor: grabbing; }
 #tab-analysis .pa-line { filter: drop-shadow(0 0 3px color-mix(in srgb, currentColor 42%, transparent)); }
 #tab-analysis .pa-draw { position: absolute; inset: 0; color: var(--signal); }
@@ -171,7 +162,6 @@
 #tab-analysis .pa-note:not(:empty) { padding: 12px var(--pad); text-align: right; font-size: .875rem; }
 
 @media (max-width: 1220px) {
-  #tab-analysis .pa-hint, #tab-analysis .pa-range-label { display: none; }
   #tab-analysis .pa-seg button { padding: 0 7px; }
 }
 @media (max-width: 1060px) {
@@ -181,22 +171,19 @@
 }
 @media (max-width: 680px) {
   #tab-analysis .pa-viewbar { gap: 6px; padding-inline: 10px; }
-  #tab-analysis .pa-viewbar .pa-seg button { padding-inline: 6px; }
-  #tab-analysis .pa-size::before, #tab-analysis .pa-viewbar .spacer { display: none; }
-  #tab-analysis .pa-size button { width: 28px; }
+  #tab-analysis .pa-hint { display: none; }
   #tab-analysis .pa-tail { margin-left: auto; font-size: .81rem; }
   #tab-analysis .pa-viewbar > button { padding-inline: 7px; }
   #tab-analysis .pa-source, #tab-analysis .pa-count { order: 2; width: 100%; margin: 0; border: 0; padding: 0; }
   #tab-analysis .pa-head { gap: 7px; }
   #tab-analysis > .pa-head h2 { font-size: 1.23rem; }
   #tab-analysis .pa-wave .pa-head { justify-content: space-between; }
-  #tab-analysis .pa-wave .spacer { display: none; }
+  #tab-analysis .pa-wave .pa-head .spacer { display: none; }
   #tab-analysis .pa-ranges { display: grid; width: 100%; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   #tab-analysis .pa-seg button { flex: 1; font-size: .8125rem; }
   #tab-analysis .pa-graph { margin: 10px 0; flex-basis: 239px; }
   #tab-analysis .pa-tools { justify-content: space-between; gap: 5px; }
   #tab-analysis .pa-tools button { padding: 0 4px; font-size: .78rem; }
-  #tab-analysis .pa-legend { width: 100%; }
   #tab-analysis .pa-stats { display: block; }
   #tab-analysis dl { margin-top: 12px; padding: 12px 0 0; border-top: 1px solid var(--thin); border-left: 0; }
   #tab-analysis th, #tab-analysis td { padding: 10px; }

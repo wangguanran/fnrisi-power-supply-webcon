@@ -74,12 +74,19 @@ async function checkDynamicView(page) {
     assert.equal(rows['峰值功率'], end.toFixed(2) + 'mW');
   }
   await page.waitForSelector('.pa-graph[data-end="900"]');
+  assert.equal(await page.locator('.pa-wave').getByRole('button', { name: /^(平移|选区)$/ }).count(), 0);
+  assert.equal(await page.locator('.pa-size select').count(), 0);
+  assert.equal(await page.locator('.pa-wave .pa-ranges').count(), 1);
+  assert.deepEqual(await page.locator('.pa-wave [data-range]').evaluateAll(buttons =>
+    buttons.map(button => button.dataset.range).sort()), ['0', '10', '300', '60', '600', 'custom']);
+  const activeRange = page.locator('.pa-ranges [data-range][aria-pressed=true]');
   await page.click('[data-metric=mw]');
   await page.waitForSelector('[data-metric=mw][aria-pressed=true]');
   const stats = await page.innerText('.pa-stats');
   await checkVisibleStats();
-  await page.selectOption('.pa-size select', '60');
+  await page.click('.pa-ranges [data-range="60"]');
   await page.waitForSelector('.pa-graph[data-start="840"]');
+  assert.equal(await activeRange.getAttribute('data-range'), '60');
   await checkVisibleStats();
   await page.click('[data-do=zoom-in]');
   await page.waitForSelector('.pa-graph[data-start="870"]');
@@ -89,16 +96,20 @@ async function checkDynamicView(page) {
   await page.mouse.wheel(0, -100);
   await page.waitForFunction(() => Number(document.querySelector('.pa-graph').dataset.start) > 870);
   await checkVisibleStats();
-  const drag = async () => {
+  const drag = async (from = 0.35, to = 0.7) => {
     const box = await graph.boundingBox();
-    await page.mouse.move(box.x + box.width * 0.35, box.y + 100);
+    await page.mouse.move(box.x + box.width * from, box.y + 100);
     await page.mouse.down();
-    await page.mouse.move(box.x + box.width * 0.7, box.y + 100, { steps: 5 });
+    await page.mouse.move(box.x + box.width * to, box.y + 100, { steps: 5 });
     await page.mouse.up();
   };
-  await drag();
+  await page.keyboard.down('Shift');
+  try { await drag(); }
+  finally { await page.keyboard.up('Shift'); }
   await page.waitForSelector('.pa-graph[data-follow=false]');
   assert.ok((await view())[1] < 900);
+  assert.equal(await activeRange.count(), 0);
+  assert.equal(await page.locator('.pa-selection rect').count(), 0);
   await checkVisibleStats();
   const panned = await view();
   const [download] = await Promise.all([page.waitForEvent('download'), page.click('[data-do=csv]')]);
@@ -118,21 +129,23 @@ async function checkDynamicView(page) {
   const windowStats = await page.innerText('.pa-stats');
   const windowBounds = await view();
   async function selectPart() {
-    await page.click('[data-mode=select]');
-    await page.waitForSelector('.pa-graph[data-mode=select]');
     await drag();
     await page.waitForSelector('.pa-tag:has-text("选定区间")');
     assert.ok(await page.locator('.pa-selection rect').count() > 0);
+    assert.equal(await activeRange.count(), 0);
+    assert.deepEqual(await view(), windowBounds);
     assert.notEqual(await page.innerText('.pa-stats'), windowStats);
   }
   for (const clear of [
     () => page.click('[data-do=clear-selection]'),
     () => page.keyboard.press('Escape'),
-    () => page.click('[data-mode=pan]'),
+    async () => {
+      const box = await graph.boundingBox();
+      await page.mouse.click(box.x + box.width * 0.82, box.y + 100);
+    },
   ]) {
     await selectPart();
     await clear();
-    await page.waitForSelector('.pa-graph[data-mode=pan]');
     await page.waitForSelector('.pa-selection rect', { state: 'detached' });
     assert.deepEqual(await view(), windowBounds);
     assert.notEqual(await page.innerText('.pa-tag'), '选定区间');
@@ -140,6 +153,11 @@ async function checkDynamicView(page) {
     await checkVisibleStats();
   }
   await selectPart();
+  const initialRange = await page.innerText('[data-do=exact]');
+  await drag(0.48, 0.62);
+  await page.waitForFunction(prev => document.querySelector('[data-do=exact]').innerText !== prev, initialRange);
+  assert.equal(await page.innerText('.pa-tag'), '选定区间');
+  assert.deepEqual(await view(), windowBounds);
   const [a, b] = await view();
   await page.click('[data-do=zoom-in]');
   await page.waitForFunction(span => {
@@ -151,6 +169,7 @@ async function checkDynamicView(page) {
   await page.click('.pa-ranges [data-range="0"]');
   await page.waitForSelector('.pa-graph[data-start="0"]');
   assert.deepEqual(await view(), [0, 900]);
+  assert.equal(await activeRange.getAttribute('data-range'), '0');
   assert.equal(await page.innerText('.pa-stats'), stats);
   await page.click('[data-metric=ma]');
   await page.waitForSelector('[data-metric=ma][aria-pressed=true]');

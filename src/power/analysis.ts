@@ -96,31 +96,24 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
         <section class="pa-card pa-wave">
           <div class="pa-head"><h2>动态曲线</h2>
             <div class="pa-seg">${Object.entries(channels).map(([id, c]) => `<button data-metric="${id}">${c.label}</button>`).join('')}</div>
-            <span class="spacer"></span>
-            <span class="pa-range-label">统计区间</span>
-            <div class="pa-seg pa-ranges" role="group" aria-label="统计区间">
-              <button data-range="0">全程</button><button data-range="600">近 10 分</button><button data-range="300">近 5 分</button>
-              <button data-range="60">近 1 分</button><button data-range="10">近 10 秒</button><button data-range="custom">自定义</button></div>
-          </div>
-          <form class="pw-editor" hidden></form>
-          <div class="pa-viewbar">
-            <div class="pa-size" title="缩放曲线并按可见范围统计">
-              <button data-do="zoom-out" aria-label="缩小曲线">−</button>
-              <select aria-label="曲线窗口"><option value="10">10 秒</option><option value="60">1 分钟</option>
-                <option value="300">5 分钟</option><option value="600">10 分钟</option><option value="0">全程</option>
-                <option value="zoom" disabled hidden></option></select>
-              <button data-do="zoom-in" aria-label="放大曲线">+</button>
-            </div>
-            <button data-do="follow" title="暂停或恢复视窗和统计跟随，后台采集继续"></button>
-            <div class="pa-seg" role="group" aria-label="曲线拖动模式">
-              <button data-mode="pan">平移</button><button data-mode="select">选区</button>
-            </div>
-            <button data-do="clear-selection" title="取消选区，按当前视窗统计 (Esc)" aria-keyshortcuts="Escape" hidden>取消选区</button>
             <span class="spacer"></span><span class="pa-tail"></span>
           </div>
+          <div class="pa-viewbar">
+            <div class="pa-seg pa-ranges" role="group" aria-label="曲线和统计的时间范围">
+              <button data-range="0">全程</button><button data-range="600">近 10 分</button><button data-range="300">近 5 分</button>
+              <button data-range="60">近 1 分</button><button data-range="10">近 10 秒</button><button data-range="custom">自定义</button></div>
+            <div class="pa-zoom" role="group" aria-label="缩放曲线">
+              <button data-do="zoom-out" aria-label="缩小曲线" title="缩小曲线">−</button>
+              <button data-do="zoom-in" aria-label="放大曲线" title="放大曲线">+</button>
+            </div>
+            <span class="spacer"></span>
+            <button data-do="follow" title="暂停或恢复跟随，后台采集继续"></button>
+            <button data-do="clear-selection" title="取消选区，按可见范围统计 (Esc)" aria-keyshortcuts="Escape" hidden>取消选区</button>
+          </div>
+          <form class="pw-editor" hidden></form>
           <div class="pa-graph" role="group" aria-label="动态曲线"><div class="pa-draw"></div><div class="pa-probe" hidden><span></span></div></div>
           <div class="pa-tools"><span class="pa-hint"></span><span class="spacer"></span>
-            <span class="pa-legend"></span><button data-do="exact" title="精确输入统计起止时间"></button><button data-range="0">恢复全程</button></div>
+            <span class="pa-legend"></span><button data-do="exact" title="精确输入统计起止时间"></button></div>
           <form class="pa-exact" hidden>
             <label>开始 (s) <input name="from" type="number" min="0" step="any" required></label>
             <label>结束 (s) <input name="to" type="number" min="0" step="any" required></label>
@@ -148,15 +141,13 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
   const form = get('.pa-exact') as HTMLFormElement;
   const editor = get('.pw-editor') as HTMLFormElement;
   const edit = mountWindowEditor(editor, setWindow);
-  const size = get('.pa-size select') as HTMLSelectElement;
-  const zoomOption = get('[value=zoom]') as HTMLOptionElement;
+  const ranges = Array.from(root.querySelectorAll<HTMLButtonElement>('.pa-ranges [data-range]'));
   const follow = get('[data-do=follow]') as HTMLButtonElement;
   const viewport = new TraceViewport();
   const from = get('[name=from]') as HTMLInputElement, to = get('[name=to]') as HTMLInputElement;
   let metric: Metric = 'ma', plot: ReturnType<typeof renderPlot> | undefined;
   let source: readonly PowerPoint[] | undefined, previousChoice: PowerWindow | null = null;
   let summary: PowerSummary | undefined;
-  let mode: 'pan' | 'select' = 'pan';
   let drag: { id: number; x: number; view: Interval; anchor?: number; selection?: Interval; moved?: boolean } | null = null;
   let hover: number | null = null;
   let scheduled = false;
@@ -191,7 +182,6 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
       viewport.follow(current === 0 && live ? 60 : windowSeconds(current ?? 0));
       summary = plot = undefined;
       drag = hover = null;
-      mode = 'pan';
     } else if (current !== previousChoice && current !== null) {
       viewport.follow(windowSeconds(current));
     }
@@ -223,14 +213,12 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     const pinned = viewport.fixed !== null;
     const seconds = viewport.seconds;
     const choice = current !== null && windowSeconds(current) === seconds ? current : seconds;
-    const active = selection || pinned ? '' : typeof choice === 'object' ? 'custom' : String(choice);
+    const key = typeof choice === 'object' ? 'custom' : String(choice);
+    const active = selection || pinned ? undefined : ranges.find(btn => btn.dataset.range === key);
     ctx.setView(!pinned && !seconds ? null : view);
-    root.querySelectorAll<HTMLButtonElement>('.pa-ranges [data-range]').forEach(btn => {
-      btn.setAttribute('aria-pressed', String(btn.dataset.range === active));
-    });
+    ranges.forEach(btn => btn.setAttribute('aria-pressed', String(btn === active)));
     get('[data-do=exact]').textContent = clock(s.start_s) + ' – ' + clock(s.end_s);
-    get('.pa-tag').textContent = selection ? '选定区间' : pinned ? '当前视窗' :
-      typeof choice === 'object' || [0, 10, 60, 300, 600].includes(seconds) ? windowLabel(choice) : '当前视窗';
+    get('.pa-tag').textContent = selection ? '选定区间' : active ? windowLabel(choice) : '可见范围';
     get('[data-do=clear-selection]').hidden = !selection;
     const [average, unit] = fmtScaled(s[channel.avg], channel.unit, channel.digits);
     get('.pa-legend').textContent = `均值 ${average} ${unit}`;
@@ -275,24 +263,14 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     graph.dataset.start = String(view[0]);
     graph.dataset.end = String(view[1]);
     graph.dataset.follow = String(!pinned);
-    graph.dataset.mode = mode;
     graph.classList.toggle('panning', !!drag && drag.anchor === undefined);
-    const value = String(viewport.seconds);
-    const preset = Array.from(size.options).some(o => o.value === value);
-    if (!preset) zoomOption.textContent = Number(viewport.seconds.toPrecision(4)) + ' 秒';
-    const option = preset ? value : 'zoom';
-    if (size.value !== option) size.value = option;
     follow.textContent = pinned ? (live ? '回到最新' : '回到末尾') : '暂停跟随';
     follow.hidden = !live && !pinned;
     follow.classList.toggle('pinned', pinned);
-    for (const btn of root.querySelectorAll<HTMLButtonElement>('[data-mode]')) {
-      btn.setAttribute('aria-pressed', String(btn.dataset.mode === mode));
-    }
     const channel = channels[metric];
     get('.pa-tail').textContent = (live && !pinned ? '最新 ' : '窗口末值 ') +
       fmtScaled(tail, channel.unit, channel.digits).join(' ');
-    get('.pa-hint').textContent = (mode === 'pan' ? '拖动平移' : '拖动选区') +
-      ' · 滚轮缩放 · ' + (live ? '双击跟随' : '双击复位');
+    get('.pa-hint').textContent = '拖动选区 · Shift 拖动平移 · 滚轮缩放 · ' + (live ? '双击跟随' : '双击复位');
   }
   function setWindow(choice: PowerWindow) {
     viewport.follow(windowSeconds(choice));
@@ -309,7 +287,6 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
   }
   function cancelSelection() {
     drag = null;
-    mode = 'pan';
     form.hidden = editor.hidden = true;
     get('.pa-note').textContent = '';
     viewChanged();
@@ -325,10 +302,6 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     }
     ctx.select(range);
   }
-  size.onchange = () => {
-    viewport.follow(Number(size.value));
-    viewChanged();
-  };
   function zoom(factor: number, anchor = 0.5) {
     if (!plot || drag) return;
     viewport.zoom(ctx.points(), factor, anchor);
@@ -350,11 +323,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     if (d.do === 'meter' || d.do === 'mcp' || d.do === 'records') return ctx.open(d.do);
     if (d.do === 'reset') select(null);
     if (d.metric) { metric = d.metric as Metric; schedule(); }
-    if (d.do === 'clear-selection' || d.mode === 'pan' || (d.mode === 'select' && mode === 'select')) {
-      cancelSelection();
-      return;
-    }
-    if (d.mode === 'select') { mode = 'select'; schedule(); }
+    if (d.do === 'clear-selection') return cancelSelection();
     if (d.do === 'zoom-in') zoom(0.5);
     if (d.do === 'zoom-out') zoom(2);
     if (d.do === 'follow' && plot) {
@@ -392,7 +361,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
   document.addEventListener('keydown', e => {
     if (root.hidden || e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return;
     if (e.target instanceof Element && e.target.closest('input, select, textarea')) return;
-    if (drag || mode === 'select' || ctx.window() === null) cancelSelection();
+    if (drag || ctx.window() === null) cancelSelection();
   });
   function showReading(x: number) {
     if (!plot) return;
@@ -421,7 +390,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     if (!plot || drag || e.button !== 0 || !e.isPrimary) return;
     const x = relativeX(e);
     let anchor: number | undefined;
-    if (mode === 'select' || e.shiftKey) {
+    if (!e.shiftKey) {
       anchor = plot.time(x);
       if (summary && ctx.window() === null) {
         const left = Math.abs(plot.x(summary.start_s) - x), right = Math.abs(plot.x(summary.end_s) - x);

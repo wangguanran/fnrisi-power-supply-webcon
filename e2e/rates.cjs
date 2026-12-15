@@ -58,7 +58,10 @@ async function checkLiveCurve(page) {
   await page.waitForSelector('.pa-graph[data-follow=true][data-start][data-end]');
   assert.equal(await page.innerText('#tab-analysis .pa-wave h2'), '动态曲线');
   assert.equal(await page.getAttribute('[data-metric=ma]', 'aria-pressed'), 'true');
-  assert.equal(await page.inputValue('.pa-size select'), '60');
+  assert.equal(await page.locator('.pa-size select').count(), 0);
+  assert.equal(await page.locator('.pa-wave .pa-ranges').count(), 1);
+  const activeRange = page.locator('.pa-ranges [data-range][aria-pressed=true]');
+  assert.equal(await activeRange.getAttribute('data-range'), '60');
 
   const waitForTail = after => page.waitForFunction(t => {
     const view = document.querySelector('#tab-analysis .pa-graph').dataset;
@@ -68,6 +71,7 @@ async function checkLiveCurve(page) {
   await waitForTail(Number(await graph.getAttribute('data-end')));
   await follow.click();
   await page.waitForSelector('.pa-graph[data-follow=false]');
+  assert.equal(await activeRange.count(), 0);
   const bounds = () => graph.evaluate(el => [Number(el.dataset.start), Number(el.dataset.end)]);
   const paused = await bounds();
   assert.ok(paused[0] < paused[1]);
@@ -80,6 +84,7 @@ async function checkLiveCurve(page) {
   assert.deepEqual(await frozen(), initial);
   await follow.click();
   await waitForTail(paused[1] + 0.4);
+  assert.equal(await activeRange.getAttribute('data-range'), '60');
   // Exercise both moving edges without waiting for a full minute of data.
   await page.click('.pa-ranges [data-range=custom]');
   await page.fill('#tab-analysis .pw-editor [name=duration]', '0.5');
