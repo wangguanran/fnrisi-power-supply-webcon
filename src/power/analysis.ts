@@ -1,9 +1,11 @@
 import { q } from '../ui/dom';
 import { fmtClock, fmtScaled } from '../ui/format';
 import type { PowerContext } from './context';
-import { summarize, type PowerPoint, type PowerSummary } from './stats';
+import { boundary, summarize, type PowerPoint, type PowerSummary } from './stats';
 import { gapThreshold } from './tools';
-import { mountWindowEditor, nearestPoint, windowLabel } from './window';
+import { indexAtOrAfter, mountWindowEditor, nearestPoint, windowLabel, windowSeconds, type PowerWindow } from './window';
+import { visibleTrace } from './trace';
+import { TraceViewport, type Interval } from './viewport';
 import './analysis.css';
 
 const channels = {
@@ -15,7 +17,6 @@ const channels = {
     avg: 'average_voltage_v', peak: 'peak_voltage_v', min: 'min_voltage_v' },
 } as const;
 type Metric = keyof typeof channels;
-type Range = [number, number];
 
 function clock(t: number): string {
   const ms = Math.round(1000 * t);
@@ -23,44 +24,16 @@ function clock(t: number): string {
     (ms % 1000 ? '.' + String(ms % 1000).padStart(3, '0') : '');
 }
 
-// Keep peaks and troughs in chronological order even for dense recordings.
-// Only the painted curve is reduced. Statistics always use the original points.
-function path(points: readonly PowerPoint[], x: (t: number) => number, y: (p: PowerPoint) => number): string {
-  let d = '', column = -1, min = 0, max = 0, low = 0, high = 0;
-  function add(i: number) {
-    d += (d ? 'L' : 'M') + x(points[i].t).toFixed(2) + ' ' + y(points[i]).toFixed(2);
-  }
-  function flush() {
-    add(Math.min(low, high));
-    if (low !== high) add(Math.max(low, high));
-  }
-  points.forEach((p, i) => {
-    const px = Math.floor(x(p.t)), py = y(p);
-    if (px !== column) {
-      if (i) flush();
-      column = px;
-      low = high = i;
-      min = max = py;
-    } else if (py < min) { min = py; low = i; }
-    else if (py > max) { max = py; high = i; }
-  });
-  flush();
-  if (Math.max(low, high) !== points.length - 1) add(points.length - 1);
-  return d;
-}
-
-function renderPlot(el: HTMLElement, points: readonly PowerPoint[], metric: Metric, stats: PowerSummary) {
-  const { read, avg, unit, label } = channels[metric];
+function renderPlot(el: HTMLElement, points: readonly PowerPoint[], metric: Metric, view: Interval) {
+  const { avg, unit, label } = channels[metric];
   const width = el.clientWidth, height = el.clientHeight;
   const left = 67, top = 24, right = Math.max(left + 1, width - 36), bottom = height - 35;
-  const first = points[0].t, last = points[points.length - 1].t;
+  const [first, last] = view;
   const x = (t: number) => left + (right - left) * (t - first) / (last - first);
-  const time = (px: number) => Math.min(last, Math.max(first, first + (px - left) * (last - first) / (right - left)));
-  let min = Infinity, max = -Infinity;
-  for (const point of points) {
-    min = Math.min(min, read(point));
-    max = Math.max(max, read(point));
-  }
+  const fraction = (px: number) => Math.max(0, Math.min(1, (px - left) / (right - left)));
+  const time = (px: number) => Math.min(last, first + fraction(px) * (last - first));
+  const trace = visibleTrace(points, first, last, metric, right - left);
+  let { min, max } = trace;
   // One unit for the entire axis, including zero. Keep the raw units for
   // positioning the curve, selection and mean line.
   const axisUnit = fmtScaled(max, unit, 3)[1];
@@ -86,24 +59,31 @@ function renderPlot(el: HTMLElement, points: readonly PowerPoint[], metric: Metr
     const label = last - first >= 20 ? clock(Math.round(t)) : clock(t);
     grid += `<path d="M${x(t)} ${top}V${bottom}"/><text x="${x(t)}" y="${bottom + 22}" style="text-anchor:${i === steps ? 'end' : 'middle'}">${label}</text>`;
   }
-  const curve = path(points, x, p => y(read(p)));
+  const curve = trace.samples.map((p, i) =>
+    (i ? 'L' : 'M') + x(p.t).toFixed(2) + ' ' + y(p.value).toFixed(2)).join('');
+  const tail = trace.samples[trace.samples.length - 1].value;
   el.innerHTML = `<svg width="100%" height="100%" role="img" aria-label="${label}曲线">
     <defs><linearGradient id="pa-fill" x1="0" x2="0" y1="0" y2="1"><stop stop-color="currentColor" stop-opacity=".26"/><stop offset="1" stop-color="currentColor" stop-opacity=".01"/></linearGradient></defs>
     <g class="pa-grid">${grid}<text x="${left - 9}" y="13">${axisUnit}</text></g>
     <path d="${curve}V${bottom}H${left}Z" fill="url(#pa-fill)"/>
-    <path d="${curve}" stroke="currentColor" fill="none" stroke-linejoin="round" stroke-width="1.75"/>
-    <g class="pa-selection" fill="currentColor"></g></svg>`;
+    <path class="pa-line" d="${curve}" stroke="currentColor" fill="none" stroke-linejoin="round" stroke-width="2"/>
+    <g class="pa-selection" fill="currentColor"></g>
+    <circle cx="${right}" cy="${y(tail)}" r="7" fill="currentColor" opacity=".2"/>
+    <circle cx="${right}" cy="${y(tail)}" r="3.5" fill="currentColor"/></svg>`;
   const overlay = q('.pa-selection', el);
-  function highlight(s: PowerSummary) {
-    const a = x(s.start_s), b = x(s.end_s);
-    const handles = s.start_s === first && s.end_s === last ? '' :
+  function highlight(s: PowerSummary, selected: boolean) {
+    // Statistics may cover more than the visible span, or an entirely different interval.
+    if (s.start_s >= last || s.end_s <= first) { overlay.replaceChildren(); return; }
+    const a = x(Math.max(first, s.start_s)), b = x(Math.min(last, s.end_s));
+    const handles = !selected || (s.start_s < first && s.end_s > last) ? '' :
       `<rect x="${a}" width="${b - a}" y="${top}" height="${bottom - top}" opacity=".08"/>` +
-      [a, b].map(px => `<path d="M${px} ${top}V${bottom}" stroke="currentColor" stroke-width="1.5"/>
+      [s.start_s, s.end_s].filter(t => t >= first && t <= last).map(x).map(px => `<path d="M${px} ${top}V${bottom}" stroke="currentColor" stroke-width="1.5"/>
         <rect x="${px - 5}" y="${top - 5}" width="10" height="16" rx="3"/><circle cx="${px}" cy="${bottom}" r="4"/>`).join('');
-    overlay.innerHTML = `<path d="M${a} ${y(s[avg])}H${b}" stroke="currentColor" stroke-width="1.6" stroke-dasharray="5 4"/>` + handles;
+    const mean = s[avg] < min || s[avg] > max ? '' :
+      `<path d="M${a} ${y(s[avg])}H${b}" stroke="currentColor" stroke-width="1.6" stroke-dasharray="5 4"/>`;
+    overlay.innerHTML = mean + handles;
   }
-  highlight(stats);
-  return { x, time, highlight, start: stats.start_s, end: stats.end_s };
+  return { x, time, fraction, highlight, view, metric, tail, width, height, plotWidth: right - left };
 }
 
 export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
@@ -114,17 +94,32 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     <div class="pa-body" hidden>
       <div class="pa-top">
         <section class="pa-card pa-wave">
-          <div class="pa-head"><h2>输出波形</h2>
+          <div class="pa-head"><h2>动态曲线</h2>
             <div class="pa-seg">${Object.entries(channels).map(([id, c]) => `<button data-metric="${id}">${c.label}</button>`).join('')}</div>
             <span class="spacer"></span>
-            <div class="pa-seg pa-ranges" role="group" aria-label="功耗分析窗口">
+            <span class="pa-range-label">统计区间</span>
+            <div class="pa-seg pa-ranges" role="group" aria-label="统计区间">
               <button data-range="0">全程</button><button data-range="600">近 10 分</button><button data-range="300">近 5 分</button>
               <button data-range="60">近 1 分</button><button data-range="10">近 10 秒</button><button data-range="custom">自定义</button></div>
           </div>
           <form class="pw-editor" hidden></form>
-          <div class="pa-graph" role="group" aria-label="拖动选择区间"><div class="pa-draw"></div><div class="pa-probe" hidden><span></span></div></div>
-          <div class="pa-tools"><span class="pa-hint">拖动选择区间，双击恢复全程</span><span class="spacer"></span>
-            <span class="pa-legend"></span><button data-do="exact" title="精确输入起止时间"></button><button data-range="0">恢复全程</button></div>
+          <div class="pa-viewbar">
+            <div class="pa-size" title="只调整曲线显示范围，统计区间不变">
+              <button data-do="zoom-out" aria-label="缩小曲线">−</button>
+              <select aria-label="曲线窗口"><option value="10">10 秒</option><option value="60">1 分钟</option>
+                <option value="300">5 分钟</option><option value="600">10 分钟</option><option value="0">全程</option>
+                <option value="zoom" disabled hidden></option></select>
+              <button data-do="zoom-in" aria-label="放大曲线">+</button>
+            </div>
+            <button data-do="follow" title="暂停或恢复曲线跟随，采集与统计继续"></button>
+            <div class="pa-seg" role="group" aria-label="曲线拖动模式">
+              <button data-mode="pan">平移</button><button data-mode="select">选区</button>
+            </div>
+            <span class="spacer"></span><span class="pa-tail"></span>
+          </div>
+          <div class="pa-graph" role="group" aria-label="动态曲线"><div class="pa-draw"></div><div class="pa-probe" hidden><span></span></div></div>
+          <div class="pa-tools"><span class="pa-hint"></span><span class="spacer"></span>
+            <span class="pa-legend"></span><button data-do="exact" title="精确输入统计起止时间"></button><button data-range="0">恢复全程</button></div>
           <form class="pa-exact" hidden>
             <label>开始 (s) <input name="from" type="number" min="0" step="any" required></label>
             <label>结束 (s) <input name="to" type="number" min="0" step="any" required></label>
@@ -151,10 +146,18 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
   const graph = get('.pa-graph'), probe = get('.pa-probe'), body = get('.pa-body');
   const form = get('.pa-exact') as HTMLFormElement;
   const editor = get('.pw-editor') as HTMLFormElement;
-  const edit = mountWindowEditor(editor, next => ctx.setWindow(next));
+  const edit = mountWindowEditor(editor, setWindow);
+  const size = get('.pa-size select') as HTMLSelectElement;
+  const zoomOption = get('[value=zoom]') as HTMLOptionElement;
+  const follow = get('[data-do=follow]') as HTMLButtonElement;
+  const viewport = new TraceViewport();
   const from = get('[name=from]') as HTMLInputElement, to = get('[name=to]') as HTMLInputElement;
   let metric: Metric = 'ma', plot: ReturnType<typeof renderPlot> | undefined;
-  let drag: { id: number; x: number; anchor: number; selection?: Range } | null = null;
+  let source: readonly PowerPoint[] | undefined, previousChoice: PowerWindow | null = null;
+  let summary: PowerSummary | undefined, count = 0;
+  let mode: 'pan' | 'select' = 'pan';
+  let drag: { id: number; x: number; view: Interval; anchor?: number; selection?: Interval } | null = null;
+  let hover: number | null = null;
   let scheduled = false;
 
   function empty(text: string) {
@@ -174,16 +177,35 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
   function render() {
     scheduled = false;
     if (root.closest('[hidden]') || !root.clientWidth) return;
-    const points = ctx.points();
-    get('.pa-source').textContent = ctx.source();
+    const { points, live, source: name } = ctx.current();
+    get('.pa-source').textContent = name;
     probe.hidden = true;
     if (points.length < 2) {
       empty(points.length ? '已收到首个采样点，等待下一次测量。' : '暂无采样。请连接电源或从测试记录中选择一条记录。');
       return;
     }
+    const current = ctx.window();
+    if (source !== points) {
+      source = points;
+      viewport.follow(current === 0 && live ? 60 : windowSeconds(current ?? 0));
+      summary = plot = undefined;
+      drag = hover = null;
+      mode = 'pan';
+    } else if (current !== previousChoice && current !== null) {
+      viewport.follow(windowSeconds(current));
+    }
+    previousChoice = current;
     const range = drag?.selection ?? ctx.range();
     let s: PowerSummary;
-    try { s = summarize(points, range?.[0], range?.[1]); }
+    try {
+      // Panning, zooming and switching channels do not change the statistic.
+      if (!summary || count !== points.length || summary.start_s !== (range?.[0] ?? points[0].t) ||
+          summary.end_s !== (range?.[1] ?? points[points.length - 1].t)) {
+        summary = summarize(points, range?.[0], range?.[1]);
+        count = points.length;
+      }
+      s = summary;
+    }
     catch (e) {
       empty(e instanceof Error ? e.message : String(e));
       return;
@@ -197,7 +219,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     root.querySelectorAll<HTMLButtonElement>('[data-metric]').forEach(btn => {
       btn.setAttribute('aria-pressed', String(btn.dataset.metric === metric));
     });
-    const choice = drag?.selection ? null : ctx.window();
+    const choice = drag?.selection ? null : current;
     const active = choice && typeof choice === 'object' ? 'custom' : String(choice);
     root.querySelectorAll<HTMLButtonElement>('.pa-ranges [data-range]').forEach(btn => {
       btn.setAttribute('aria-pressed', String(btn.dataset.range === active));
@@ -217,12 +239,18 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
       时长 ${clock(s.duration_s)} · 时间加权</div>
       <dl>${rows.map(([key, value, u, color]) =>
         `<dt>${key}</dt><dd style="color:var(--${color ?? 'text'})">${value}</dd><dd>${u}</dd>`).join('')}</dl>`;
-    // Freeze the time axis while moving the handles on a live recording.
-    if (plot && drag) plot.highlight(s);
-    else plot = renderPlot(get('.pa-draw'), points, metric, s);
+    const view = drag?.anchor !== undefined ? drag.view : viewport.bounds(points);
+    const draw = get('.pa-draw');
+    if (!plot || plot.view[0] !== view[0] || plot.view[1] !== view[1] || plot.metric !== metric ||
+        plot.width !== draw.clientWidth || plot.height !== draw.clientHeight) {
+      plot = renderPlot(draw, points, metric, view);
+    }
+    plot.highlight(s, choice === null);
+    renderControls(live, view, plot.tail);
+    if (hover !== null && !drag) showReading(hover);
     get('.pa-warning').hidden = s.max_gap_s <= 2 || s.max_gap_s <= gapThreshold(points);
     const readings: string[] = [];
-    for (let i = points.length - 1; i >= 0 && readings.length < 6; i--) {
+    for (let i = indexAtOrAfter(points, s.end_s); i >= 0 && readings.length < 6; i--) {
       const p = points[i];
       if (p.t < s.start_s) break;
       if (p.t > s.end_s) continue;
@@ -237,10 +265,53 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     scheduled = true;
     requestAnimationFrame(render);
   }
-  function select(range: Range | null) {
+  function renderControls(live: boolean, view: Interval, tail: number) {
+    const pinned = viewport.fixed !== null;
+    graph.dataset.start = String(view[0]);
+    graph.dataset.end = String(view[1]);
+    graph.dataset.follow = String(!pinned);
+    graph.dataset.mode = mode;
+    graph.classList.toggle('panning', !!drag && drag.anchor === undefined);
+    const value = String(viewport.seconds);
+    const preset = Array.from(size.options).some(o => o.value === value);
+    if (!preset) zoomOption.textContent = Number(viewport.seconds.toPrecision(4)) + ' 秒';
+    const option = preset ? value : 'zoom';
+    if (size.value !== option) size.value = option;
+    follow.textContent = pinned ? (live ? '回到最新' : '回到末尾') : '暂停跟随';
+    follow.hidden = !live && !pinned;
+    follow.classList.toggle('pinned', pinned);
+    for (const btn of root.querySelectorAll<HTMLButtonElement>('[data-mode]')) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.mode === mode));
+    }
+    const channel = channels[metric];
+    get('.pa-tail').textContent = (live && !pinned ? '最新 ' : '窗口末值 ') +
+      fmtScaled(tail, channel.unit, channel.digits).join(' ');
+    get('.pa-hint').textContent = (mode === 'pan' ? '拖动平移' : '拖动选区') +
+      ' · 滚轮缩放 · ' + (live ? '双击跟随' : '双击复位');
+  }
+  function setWindow(choice: PowerWindow) {
+    viewport.follow(windowSeconds(choice));
+    ctx.setWindow(choice);
+  }
+  function select(range: Interval | null) {
     form.hidden = editor.hidden = true;
     get('.pa-note').textContent = '';
+    if (range && plot) {
+      if (range[0] < plot.view[0] || range[1] > plot.view[1]) {
+        viewport.seconds = range[1] - range[0];
+        viewport.fixed = range;
+      } else viewport.fixed = plot.view;
+    }
     ctx.select(range);
+  }
+  size.onchange = () => {
+    viewport.follow(Number(size.value));
+    schedule();
+  };
+  function zoom(factor: number, anchor = 0.5) {
+    if (!plot || drag) return;
+    viewport.zoom(ctx.points(), factor, anchor);
+    schedule();
   }
   form.onsubmit = e => {
     e.preventDefault();
@@ -258,18 +329,25 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     if (d.do === 'meter' || d.do === 'mcp' || d.do === 'records') return ctx.open(d.do);
     if (d.do === 'reset') select(null);
     if (d.metric) { metric = d.metric as Metric; schedule(); }
+    if (d.mode === 'pan' || d.mode === 'select') { mode = d.mode; schedule(); }
+    if (d.do === 'zoom-in') zoom(0.5);
+    if (d.do === 'zoom-out') zoom(2);
+    if (d.do === 'follow' && plot) {
+      viewport.fixed = viewport.fixed ? null : plot.view;
+      schedule();
+    }
     if (d.range !== undefined) {
       form.hidden = editor.hidden = true;
       get('.pa-note').textContent = '';
       if (d.range === 'custom') edit(ctx.window());
-      else ctx.setWindow(Number(d.range));
+      else setWindow(Number(d.range));
     }
     if (d.do === 'cancel') form.hidden = true;
-    if (d.do === 'exact' && plot) {
+    if (d.do === 'exact' && summary) {
       editor.hidden = true;
       form.hidden = false;
-      from.value = String(plot.start);
-      to.value = String(plot.end);
+      from.value = String(summary.start_s);
+      to.value = String(summary.end_s);
       get('.pa-exact [role=alert]').textContent = '';
       from.focus();
     }
@@ -285,36 +363,66 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     } finally { if (d.do === 'save') button.disabled = false; }
   });
 
-  const relativeX = (e: PointerEvent) => e.clientX - graph.getBoundingClientRect().left;
+  const relativeX = (e: MouseEvent) => e.clientX - graph.getBoundingClientRect().left;
+  function showReading(x: number) {
+    if (!plot) return;
+    const points = ctx.points(), time = plot.time(x);
+    const channel = channels[metric], point = nearestPoint(points, time);
+    let t = point.t, value = channel.read(point), prefix = '';
+    if (t < plot.view[0] || t > plot.view[1]) {
+      // A narrow window may fall entirely between two real measurements.
+      const i = indexAtOrAfter(points, time);
+      t = time;
+      value = boundary(points[i - 1], points[i], t)[metric];
+      prefix = '插值 ';
+    }
+    const px = plot.x(t);
+    probe.hidden = false;
+    probe.style.left = px + 'px';
+    probe.classList.toggle('pa-flip', px > graph.clientWidth / 2);
+    get('.pa-probe span').textContent = prefix + clock(t) + ' · ' + fmtScaled(value, channel.unit, channel.digits).join(' ');
+  }
+  graph.addEventListener('wheel', e => {
+    if (!plot || !e.deltaY || e.ctrlKey) return;
+    e.preventDefault();
+    zoom(e.deltaY > 0 ? 1.16 : 1 / 1.16, plot.fraction(relativeX(e)));
+  }, { passive: false });
   graph.onpointerdown = e => {
-    if (!plot || drag || e.button !== 0) return;
+    if (!plot || drag || e.button !== 0 || !e.isPrimary) return;
     const x = relativeX(e);
-    const left = Math.abs(plot.x(plot.start) - x), right = Math.abs(plot.x(plot.end) - x);
-    const anchor = ctx.range() && Math.min(left, right) < 9 ? (left < right ? plot.end : plot.start) : plot.time(x);
-    drag = { id: e.pointerId, x, anchor };
+    let anchor: number | undefined;
+    if (mode === 'select' || e.shiftKey) {
+      anchor = plot.time(x);
+      if (summary && ctx.window() === null) {
+        const left = Math.abs(plot.x(summary.start_s) - x), right = Math.abs(plot.x(summary.end_s) - x);
+        if (Math.min(left, right) < 9) anchor = left < right ? summary.end_s : summary.start_s;
+      }
+    }
+    drag = { id: e.pointerId, x, anchor, view: plot.view };
+    hover = null;
     probe.hidden = true;
     graph.setPointerCapture(e.pointerId);
   };
   graph.onpointermove = e => {
     if (!plot) return;
-    const x = relativeX(e), time = plot.time(x);
+    const x = relativeX(e);
     if (drag) {
-      if (drag.id !== e.pointerId || Math.abs(x - drag.x) < 2 || drag.anchor === time) return;
-      drag.selection = [Math.min(drag.anchor, time), Math.max(drag.anchor, time)];
+      if (drag.id !== e.pointerId || Math.abs(x - drag.x) < 2) return;
+      if (drag.anchor === undefined) {
+        const dt = (drag.x - x) * (drag.view[1] - drag.view[0]) / plot.plotWidth;
+        viewport.pan(ctx.points(), drag.view, dt);
+      } else {
+        const t = plot.time(x);
+        if (t === drag.anchor) return;
+        drag.selection = [Math.min(drag.anchor, t), Math.max(drag.anchor, t)];
+      }
       schedule();
-      return;
+    } else if (e.pointerType !== 'touch') {
+      hover = x;
+      showReading(x);
     }
-    if (e.pointerType === 'touch') return;
-    const list = ctx.points();
-    if (!list.length) return;
-    const point = nearestPoint(list, time);
-    const px = plot.x(point.t), channel = channels[metric];
-    probe.hidden = false;
-    probe.style.left = px + 'px';
-    probe.classList.toggle('pa-flip', px > graph.clientWidth / 2);
-    get('.pa-probe span').textContent = `${clock(point.t)} · ${fmtScaled(channel.read(point), channel.unit, channel.digits).join(' ')}`;
   };
-  graph.onpointerleave = () => { probe.hidden = true; };
+  graph.onpointerleave = () => { hover = null; probe.hidden = true; };
   graph.onpointerup = graph.onpointercancel = graph.onlostpointercapture = e => {
     if (e.pointerId !== drag?.id) return;
     const range = drag.selection;
@@ -322,9 +430,16 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     if (range && e.type === 'pointerup') select(range);
     else schedule();
   };
-  graph.ondblclick = () => select(null);
+  graph.ondblclick = () => {
+    if (ctx.current().live) viewport.follow();
+    else viewport.follow(0);
+    schedule();
+  };
   ctx.subscribe(() => {
-    if (root.hidden) form.hidden = editor.hidden = true;
+    if (root.hidden) {
+      form.hidden = editor.hidden = true;
+      hover = drag = null;
+    }
     else schedule();
   });
   new ResizeObserver(schedule).observe(graph);

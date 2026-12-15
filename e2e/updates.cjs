@@ -55,6 +55,44 @@ async function updates(page) {
   await page.keyboard.press('Escape');
 }
 
+async function checkDynamicView(page) {
+  const graph = page.locator('.pa-graph');
+  const view = () => graph.evaluate(el => [Number(el.dataset.start), Number(el.dataset.end)]);
+  await page.waitForSelector('.pa-graph[data-end="900"]');
+  const stats = await page.innerText('.pa-stats');
+  await page.selectOption('.pa-size select', '60');
+  await page.waitForSelector('.pa-graph[data-start="840"]');
+  await page.click('[data-do=zoom-in]');
+  await page.waitForSelector('.pa-graph[data-start="870"]');
+  await graph.hover();
+  await page.waitForSelector('.pa-probe:not([hidden])');
+  await page.mouse.wheel(0, -100);
+  await page.waitForFunction(() => Number(document.querySelector('.pa-graph').dataset.start) > 870);
+  const drag = async () => {
+    const box = await graph.boundingBox();
+    await page.mouse.move(box.x + box.width * 0.35, box.y + 100);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.7, box.y + 100, { steps: 5 });
+    await page.mouse.up();
+  };
+  await drag();
+  await page.waitForSelector('.pa-graph[data-follow=false]');
+  assert.ok((await view())[1] < 900);
+  assert.equal(await page.innerText('.pa-stats'), stats);
+  await page.click('[data-do=follow]');
+  await page.waitForSelector('.pa-graph[data-end="900"]');
+  await page.click('[data-mode=select]');
+  await page.waitForSelector('.pa-graph[data-mode=select]');
+  await drag();
+  await page.waitForSelector('.pa-tag:has-text("选定区间")');
+  assert.ok(await page.locator('.pa-selection rect').count() > 0);
+  assert.notEqual(await page.innerText('.pa-stats'), stats);
+  await page.click('.pa-ranges [data-range="0"]');
+  await page.waitForSelector('.pa-graph[data-start="0"]');
+  assert.deepEqual(await view(), [0, 900]);
+  assert.equal(await page.innerText('.pa-stats'), stats);
+}
+
 async function windows(page, width) {
   await page.click('[data-tab=meter]');
   await page.selectOption('#ps-window', '600');
@@ -82,8 +120,10 @@ async function windows(page, width) {
     name: 'ramp.csv', mimeType: 'text/csv', buffer: Buffer.from(['time_s,voltage_v,current_ma', ...series].join('\n')),
   });
   await page.click('[data-op=open]');
+  await checkDynamicView(page);
   await page.click('.pa-ranges [data-range="600"]');
   await page.waitForSelector('.pa-tag:has-text("最近 10 分钟")');
+  assert.equal(await page.getAttribute('.pa-graph', 'data-start'), '300');
   assert.match(await page.innerText('.pa-avg'), /100(\.0+)?\s*mA/);
   await page.click('[data-metric=mw]');
   await page.waitForSelector('[data-metric=mw][aria-pressed=true]');
@@ -93,6 +133,7 @@ async function windows(page, width) {
   await page.selectOption('#tab-analysis .pw-editor [name=unit]', 'min');
   await page.click('#tab-analysis .pw-editor [type=submit]');
   await page.waitForSelector('.pa-tag:has-text("最近 1.5 分钟")');
+  assert.equal(await page.getAttribute('.pa-graph', 'data-start'), '810');
   assert.match(await page.innerText('.pa-avg'), /855(\.0+)?\s*mW/);
   await page.click('[data-metric=v]');
   await page.waitForSelector('[data-metric=v][aria-pressed=true]');

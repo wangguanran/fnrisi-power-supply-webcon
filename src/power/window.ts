@@ -21,14 +21,20 @@ export function windowLabel(choice: PowerWindow): string {
   return '最近 ' + duration + (unit === 'min' ? ' 分钟' : ' 秒');
 }
 
-/** For non-empty, time-ordered measurements. */
-export function nearestPoint(list: readonly PowerPoint[], time: number) {
+/** First index at or after time, clamped to the last available measurement. */
+export function indexAtOrAfter(list: readonly PowerPoint[], time: number) {
   let low = 0, high = list.length - 1;
   while (low < high) {
     const mid = (low + high) >>> 1;
     if (list[mid].t < time) low = mid + 1;
     else high = mid;
   }
+  return low;
+}
+
+/** For non-empty, time-ordered measurements. */
+export function nearestPoint(list: readonly PowerPoint[], time: number) {
+  const low = indexAtOrAfter(list, time);
   return low && time - list[low - 1].t < list[low].t - time ? list[low - 1] : list[low];
 }
 

@@ -27,7 +27,7 @@ export interface PowerSummary {
 
 // V, I and instantaneous P are three separate piecewise-linear traces.
 // In particular, interpolating V and I then multiplying would bend the power trace.
-function boundary(a: PowerPoint, b: PowerPoint, t: number) {
+export function boundary(a: PowerPoint, b: PowerPoint, t: number) {
   const frac = (t - a.t) / (b.t - a.t);
   const lerp = (x: number, y: number) => x + (y - x) * frac;
   return { t, v: lerp(a.v, b.v), ma: lerp(a.ma, b.ma), mw: lerp(a.v * a.ma, b.v * b.ma) };

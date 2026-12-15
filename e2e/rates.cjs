@@ -51,6 +51,45 @@ function installPort({ replies, query, GROUP }) {
   Object.defineProperty(navigator, 'serial', { value: { requestPort, getPorts: async () => [] } });
 }
 
+async function checkLiveCurve(page) {
+  await page.click('[data-tab=analysis]');
+  const graph = page.locator('#tab-analysis .pa-graph');
+  const follow = page.locator('#tab-analysis [data-do=follow]');
+  await page.waitForSelector('.pa-graph[data-follow=true][data-start][data-end]');
+  assert.equal(await page.innerText('#tab-analysis .pa-wave h2'), '动态曲线');
+  assert.equal(await page.getAttribute('[data-metric=ma]', 'aria-pressed'), 'true');
+  assert.equal(await page.inputValue('.pa-size select'), '60');
+
+  const waitForTail = after => page.waitForFunction(t => {
+    const view = document.querySelector('#tab-analysis .pa-graph').dataset;
+    const latest = Number(document.querySelector('#tab-analysis tbody tr:last-child td')?.textContent);
+    return view.follow === 'true' && latest > t && Math.abs(Number(view.end) - latest) < 0.001;
+  }, after);
+  await waitForTail(Number(await graph.getAttribute('data-end')));
+  await follow.click();
+  await page.waitForSelector('.pa-graph[data-follow=false]');
+  const bounds = () => graph.evaluate(el => [Number(el.dataset.start), Number(el.dataset.end)]);
+  const paused = await bounds();
+  assert.ok(paused[0] < paused[1]);
+  // Only the viewport pauses. Wait for newly received points, not a fixed delay.
+  await page.waitForFunction(t =>
+    Number(document.querySelector('#tab-analysis tbody tr:last-child td')?.textContent) > t + 0.4, paused[1]);
+  assert.deepEqual(await bounds(), paused);
+  await follow.click();
+  await waitForTail(paused[1] + 0.4);
+  // Exercise both moving edges without waiting for a full minute of data.
+  await page.click('.pa-ranges [data-range=custom]');
+  await page.fill('#tab-analysis .pw-editor [name=duration]', '0.5');
+  await page.selectOption('#tab-analysis .pw-editor [name=unit]', 's');
+  await page.click('#tab-analysis .pw-editor [type=submit]');
+  await page.waitForSelector('.pa-tag:has-text("最近 0.5 秒")');
+  const [start, end] = await bounds();
+  await waitForTail(end + 0.25);
+  const [newStart, newEnd] = await bounds();
+  assert.ok(newStart > start && Math.abs(newEnd - newStart - 0.5) < 1e-6);
+  await page.click('[data-tab=meter]');
+}
+
 (async () => {
   const browser = await chromium.launch({ channel: process.env.DPS150_BROWSER_CHANNEL || undefined });
   try {
@@ -59,7 +98,11 @@ function installPort({ replies, query, GROUP }) {
     const errors = [];
     page.on('pageerror', err => errors.push(err.message));
     await page.addInitScript(installPort, await fixtures());
-    await page.goto(process.env.DPS150_PREVIEW_URL ?? 'http://localhost:4173/');
+    // Never let a local console reload fall through to its host serial bridge.
+    const url = new URL(process.env.DPS150_PREVIEW_URL ?? 'http://localhost:4173/');
+    if (url.origin === 'http://127.0.0.1:4188') url.searchParams.set('proxy', '1');
+    await page.route(url.origin + '/api/**', route => route.abort());
+    await page.goto(url.href);
     await page.selectOption('#sel-transport', 'usb');
     const menu = page.locator('#sel-rate');
     const rates = ['0', '20', '100', '500', '1000'];
@@ -71,6 +114,7 @@ function installPort({ replies, query, GROUP }) {
       await menu.selectOption(rate);
       if (rate === '20') await page.reload();
       assert.equal(await menu.inputValue(), rate);
+      assert.equal(await page.inputValue('#sel-transport'), 'usb');
       await page.click('#btn-connect');
       await page.waitForSelector('#btn-disconnect:enabled');
       assert.ok(await menu.isDisabled());
@@ -82,6 +126,7 @@ function installPort({ replies, query, GROUP }) {
       if (rate !== '0') assert.ok(summary.includes(rate + ' Hz'), summary);
       assert.ok(Number(summary.match(fps)[1]) > 0, summary);
       if (rate === '0') {
+        await checkLiveCurve(page);
         await page.route('**/firmware/cn/139.json', route => route.fulfill({ json: {
           status: 1, list: [{ name: '固件升级', list: [{
             title: 'DPS-150P 固件', pro_ids: '139', version: 'V1.10', pdf: '/uploads/mock.zip',
