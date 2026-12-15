@@ -18,6 +18,7 @@ import { loadSettings, loadTransportPrefs, saveSettings, saveTransportPrefs, typ
 import { applyStatic, currentLang, setLang, t } from './i18n';
 import { fmtPowerSplit, fmtCurrSplit, fmtEnergy, fmtField, fmtVolt2 } from './ui/format';
 import { emptyDeviceState } from './protocol/types';
+import { REG } from './protocol/const';
 import { describeFrame } from './protocol/describe';
 import { FloatingKeypad } from './ui/keypad';
 import { uiGate } from './app/activity';
@@ -93,21 +94,41 @@ const rateControl = h('label', { id: 'rate-control' }, t('conn.rate'), rateSelec
 $selBaud.after(rateControl);
 let preferredRate: CaptureRate = isCaptureRate(transportPrefs.rateHz) ? transportPrefs.rateHz : 0;
 function showRate(rateHz: CaptureRate, receivedHz: number | null, live: boolean) {
-  if (live && isCaptureRate(rateHz)) rateSelect.value = String(rateHz);
+  if (live && isCaptureRate(rateHz) && rateSelect.value !== String(rateHz)) rateSelect.value = String(rateHz);
   const target = rateHz ? rateHz + ' Hz' : t('conn.push');
   receivedRate.textContent = receivedHz == null ? '' :
     (live ? '' : t('conn.lastRate')) + target + ' · ' + t('conn.measured') + ' ' +
     receivedHz.toFixed(receivedHz < 10 ? 2 : 1) + ' ' + t('conn.fps');
+  if (receivedHz != null) noteBar.hidden = false;
 }
+// Count real, validated USB measurements only. The device also sends unsolicited C3s.
+let usbSession = 0, firstSample = 0, lastSample = 0, samples = 0, lastUpdate = 0;
+function showUsbRate(live: boolean) {
+  if (samples < 2 || lastSample <= firstSample) return;
+  showRate(device.targetRate, (samples - 1) * 1000 / (lastSample - firstSample), live);
+  lastUpdate = lastSample;
+}
+device.on('measurement', s => {
+  if (device.readOnly || $selTransport.value !== 'usb') return;
+  if (usbSession !== device.sessionNumber) {
+    usbSession = device.sessionNumber;
+    firstSample = s.telemetry.ts;
+    samples = lastUpdate = 0;
+  }
+  samples++;
+  lastSample = s.telemetry.ts;
+  if (lastSample - firstSample >= 1 && lastSample - lastUpdate >= 400) showUsbRate(true);
+});
 if (!localAvailable) $selTransport.querySelector('option[value="local"]')?.remove();
 $selTransport.value = localAvailable && !new URLSearchParams(location.search).has('proxy') ?
   'local' : transportPrefs.mode === 'local' ? 'usb' : transportPrefs.mode;
 function explainMode() {
   const local = $selTransport.value === 'local';
+  const usb = $selTransport.value === 'usb';
   $selBaud.hidden = local;
-  rateControl.hidden = !local;
-  noteBar.hidden = !local;
-  connectionNote.textContent = local ? t('conn.readNote') : '';
+  rateControl.hidden = !local && !usb;
+  connectionNote.textContent = local ? t('conn.readNote') : usb && preferredRate ? t('conn.usbRateNote') : '';
+  noteBar.hidden = !connectionNote.textContent && !receivedRate.textContent;
 }
 explainMode();
 $inProxy.value = transportPrefs.wsUrl;
@@ -180,7 +201,7 @@ function refreshMeters(): void {
   const lim = st.limits;
   const note = document.getElementById('limit-note');
   if (note) {
-    const per = !device.readOnly && st.telemetryPeriodMs ? t('limit.note.push').replace('{ms}', String(st.telemetryPeriodMs)) : '';
+    const per = !device.readOnly && !device.targetRate && st.telemetryPeriodMs ? t('limit.note.push').replace('{ms}', String(st.telemetryPeriodMs)) : '';
     note.textContent =
       (lim.maxVoltage !== undefined || lim.maxCurrent !== undefined
         ? t('limit.note.upper').replace('{v}', fmt(lim.maxVoltage, 2)).replace('{a}', fmt(lim.maxCurrent, 3)) + ' '
@@ -283,6 +304,7 @@ function buildLamps(): void {
 
 // ---------- log ----------
 function appendLog(level: string, text: string, frame?: Uint8Array): void {
+  if (dbgWin.hidden && device.targetRate && frame?.[2] === REG.MEAS) return;
   if (level === 'tx' && !$chkTx.checked) return;
   if (level === 'rx' && !$chkRx.checked) return;
   let body = text;
@@ -294,14 +316,9 @@ function appendLog(level: string, text: string, frame?: Uint8Array): void {
   if ($chkScroll.checked) $log.scrollTop = $log.scrollHeight;
 }
 
-device.on('state', () => {
+device.on('display', () => {
   refreshMeters();
   refreshStatusbar();
-  refreshLamps();
-  refreshOutButton();
-});
-device.on('telemetry', () => {
-  refreshMeters();
   refreshLamps();
   refreshOutButton();
 });
@@ -388,7 +405,7 @@ function buildPresetQuick(): void {
       host.append(b);
     }
   };
-  device.on('state', render);
+  device.on('display', render);
   on($inV, 'input', render);
   on($inA, 'input', render);
   render();
@@ -402,11 +419,11 @@ async function connectUi(restoreOnly=false) {
   uiGate.beginConnecting();
   const mode = $selTransport.value;
   let connected = false;
+  receivedRate.textContent = '';
   explainMode();
   $btnConnect.disabled = $selTransport.disabled = rateSelect.disabled = true;
   try {
     if (mode === 'local') {
-      receivedRate.textContent = '';
       connected = await monitor.connect(restoreOnly, preferredRate);
       return;
     }
@@ -427,7 +444,7 @@ async function connectUi(restoreOnly=false) {
       const port = await WebSerialTransport.requestPort();
       if (!port) return;
       const t = new WebSerialTransport(port, baud);
-      await device.connect(t);
+      await device.connect(t, preferredRate);
     }
     panelLocked = true;
     await device.refreshSnapshot();
@@ -591,9 +608,11 @@ on(rateSelect, 'change', () => {
   if (isCaptureRate(hz)) {
     preferredRate = hz;
     rememberTransport();
+    explainMode();
   }
 });
 on($selTransport, 'change', () => {
+  receivedRate.textContent = '';
   explainMode();
   $inProxy.hidden = $selTransport.value !== 'ws';
   rememberTransport();
@@ -799,8 +818,17 @@ const refreshBusy = (): void => {
   $btnOut.title = busy ? t('log.autoTaskTitle').replace('{label}', uiGate.current().label ?? '') : '';
 };
 uiGate.on(refreshBusy);
-device.on('state', refreshBusy);
-device.on('closed', () => setConnectedUi(false));
+device.on('display', refreshBusy);
+device.on('closed', reason => {
+  if ($selTransport.value === 'usb' && usbSession === device.sessionNumber) {
+    showUsbRate(false);
+    if (reason === 'poll-failed' || reason === 'read-closed') {
+      noteBar.hidden = false;
+      connectionNote.textContent = t('conn.pollFailed');
+    }
+  }
+  setConnectedUi(false);
+});
 
 // initial paint
 buildLamps();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseCsv } from './csv';
+import { csvTimestamp, parseCsv } from './csv';
 import { summarize } from './stats';
 import { toCsv } from '../storage/export';
 
@@ -38,6 +38,27 @@ describe('upstream chart and record CSV', () => {
   const record = ['time', 'vin', 'vout', 'iout', 'pout', 'temp', 'ah', 'wh', 'out', 'prot', 'mode'];
   const iso = (ms: number) => new Date(Date.UTC(2026, 11, 14, 23, 59, 59, 750 + ms)).toISOString();
 
+  it('round trips every chart and recording measurement spaced 0.001 ms apart', () => {
+    const base = Date.parse(iso(0));
+    expect(csvTimestamp(base)).toBe(iso(0));
+    const times = Array.from({ length: 1001 }, (_, i) => base + i / 1000);
+    for (const header of [chart, record]) {
+      const rows = parseCsv(toCsv(header, times.map(ms => header === chart
+        ? [csvTimestamp(ms), 4, .01, 0, 12, 20]
+        : [csvTimestamp(ms), 12, 4, .01, 0, 20, 0, 0, 1, 0, 1])));
+      expect(rows.map(p => base + p.t * 1000)).toEqual(times);
+    }
+  });
+
+  it('subtracts fractional UTC epochs across midnight before converting to seconds', () => {
+    const csv = toCsv(chart, [
+      ['2026-12-14T23:59:59.999999Z', 4, .01, 0, 12, 20],
+      ['2026-12-15T00:00:00.000Z', 4, .01, 0, 12, 20],
+      ['2026-12-15T00:00:00.000000001Z', 4, .01, 0, 12, 20],
+    ]);
+    expect(parseCsv(csv).map(p => p.t)).toEqual([0, .000001, .000001001]);
+  });
+
   it('converts UTC to relative seconds across midnight and A to mA, ignoring reported watts', () => {
     const csv = toCsv(chart, [
       [iso(0), 4, 0.01, 9, 12, 20],
@@ -62,6 +83,8 @@ describe('upstream chart and record CSV', () => {
     [iso(100), 4.2, .01],
     [0.1, 4.2, .01, 0, 18, 30],
     ['2027-02-30T00:00:00.000Z', 4.2, .01, 0, 18, 30],
+    ['2027-02-30T00:00:00.000001Z', 4.2, .01, 0, 18, 30],
+    ['2027-01-01T00:00:00.0000000001Z', 4.2, .01, 0, 18, 30],
     [iso(5), 4.2, .01, 0, 18, 30],
   ])('rejects malformed or reversed measurements (%s)', (...row) => {
     const csv = toCsv(chart, [[iso(0), 4, .01, 0, 18, 30], [iso(10), 4, .01, 0, 18, 30], row]);

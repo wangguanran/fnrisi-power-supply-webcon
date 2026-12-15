@@ -48,8 +48,7 @@ export function initSettingsTab(
         t('set.info.line2').replace('{vin}', tel.inputVoltage?.toFixed(2) ?? '--').replace('{vm}', st.limits.maxVoltage?.toFixed(2) ?? '--').replace('{am}', st.limits.maxCurrent?.toFixed(3) ?? '--').replace('{pm}', st.telemetryPeriodMs ? '≈' + st.telemetryPeriodMs + ' ms' : '--') + '\n' +
         t('set.info.state').replace('{o}', st.status.output).replace('{m}', st.status.mode).replace('{p}', st.status.protection);
     };
-    device.on('state', render);
-    device.on('telemetry', render);
+    device.on('display', render);
     render();
     const copy = h('button', {}, t('set.copyDiag'));
     on(copy, 'click', async () => {

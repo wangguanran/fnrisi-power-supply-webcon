@@ -4,6 +4,8 @@
 
 A pure-frontend web console for the **FNIRSI DPS-150 / DPS-150P** programmable DC power supply. Built for Chromium-based browsers that support [Web Serial](https://developer.chrome.com/articles/serial/) — no backend, no native install. Open the page and drive the device from a browser.
 
+In the [online console](https://fnirsi.wangguanran.com/), select **USB (WebSerial)** and a **Sample rate** before connecting. The default is Device push. A verified DPS-150P also supports polling targets of 20, 100, 500 and 1000 Hz (experimental). The displayed average counts valid measurement frames, including unsolicited pushes. Browser scheduling and device latency can reduce throughput. Disconnect to change rates. The record interval is a separate setting.
+
 > **非官方 / Non-official project.** FNIRSI is a registered trademark of Shenzhen FNIRSI Technology Co., Ltd. This project is an independent, community-built tool based on publicly available community information. It is not affiliated with or endorsed by the manufacturer, and accuracy/reliability is not guaranteed. **Use at your own risk.**
 >
 > 🇨🇳 中文版: [docs/zh/README.md](docs/zh/README.md) · 📖 Automation API: [docs/en/API.md](docs/en/API.md) / [docs/zh/API.md](docs/zh/API.md)

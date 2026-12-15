@@ -8,6 +8,8 @@ import { FrameParser } from '../protocol/parser';
 import { emptyDeviceState, type DeviceState } from '../protocol/types';
 import type { SerialTransport } from '../serial/transport';
 import { t } from '../i18n';
+import { isCaptureRate, type CaptureRate } from '../power/rates';
+import { MeasurementPoller } from './polling';
 
 export type LogLevel = 'tx' | 'rx' | 'info' | 'warn' | 'error';
 export interface LogEntry {
@@ -19,6 +21,7 @@ export interface LogEntry {
 
 export interface DeviceEvents {
   state: (s: DeviceState) => void;
+  display: (s: DeviceState) => void; // coalesce fast C3 refreshes without dropping data events
   log: (e: LogEntry) => void;
   error: (err: Error) => void;
   measurement: (s: DeviceState) => void; // exactly one validated C3 voltage/current pair
@@ -33,6 +36,7 @@ export class DeviceController {
   private transport: SerialTransport | null = null;
   private listeners: { [K in keyof DeviceEvents]: Set<DeviceEvents[K]> } = {
     state: new Set(),
+    display: new Set(),
     log: new Set(),
     error: new Set(),
     measurement: new Set(),
@@ -40,9 +44,15 @@ export class DeviceController {
     closed: new Set(),
   };
   private writeQueue: Promise<void> = Promise.resolve();
+  private readonly epochMs = Date.now() - performance.now();
   private lastGroupTs = 0;
   private rxSeen = false;
   private snapResolve: (() => void) | null = null;
+  private rateHz: CaptureRate = 0;
+  private poller?: MeasurementPoller;
+  private displayTimer?: ReturnType<typeof setTimeout>;
+
+  get targetRate(): CaptureRate { return this.rateHz; }
 
   constructor(private readonly baud = 115200) {}
 
@@ -104,6 +114,7 @@ export class DeviceController {
   private activeSignal?: AbortSignal;
 
   private invalidate(): AbortSignal {
+    this.stopPolling();
     this.owner.abort();
     this.owner = new AbortController();
     this.snapResolve?.();
@@ -117,14 +128,16 @@ export class DeviceController {
     return result;
   }
 
-  async connect(transport: SerialTransport): Promise<DeviceState> {
+  async connect(transport: SerialTransport, rateHz: CaptureRate = 0): Promise<DeviceState> {
     if (this.monitoring) throw Error('请先断开本机只读会话');
+    if (!isCaptureRate(rateHz) || (rateHz && transport.kind !== 'webserial')) throw Error(t('conn.rateUnsupported'));
     const signal = this.invalidate();
     return this.enqueue(async () => {
       signal.throwIfAborted();
       await this.release();
       signal.throwIfAborted();
       this.recoveredOnce = false;
+      this.rateHz = rateHz;
       try {
         await this.openTransport(transport, signal, false);
       } catch (err) {
@@ -164,6 +177,35 @@ export class DeviceController {
     signal.throwIfAborted();
     await this.ensureTraffic(signal);
     signal.throwIfAborted();
+    if (this.rateHz) {
+      // First traffic can be E1 alone. Wait for actual model and snapshot replies.
+      const until = performance.now() + 1800;
+      if (!this.state.lastSnapshot) await this.refreshSnapshot();
+      while ((!this.state.info.modelName || !this.state.lastSnapshot) && performance.now() < until) {
+        await this.sleep(30, signal);
+      }
+      signal.throwIfAborted();
+      this.startPolling();
+    }
+  }
+
+  private startPolling(): void {
+    if (!this.rateHz || this.poller) return;
+    if (this.transport?.kind !== 'webserial' || this.state.info.modelName?.trim() !== 'DPS-150P'
+        || !this.state.lastSnapshot) throw Error(t('conn.rateUnsupported'));
+    const query = encodeFrame(HEADER_TX, GROUP.READ, REG.MEAS, 0);
+    this.poller = new MeasurementPoller(this.rateHz, () => this.sendFrame(query), err => {
+      this.log('error', String(err));
+      void this.disconnect('poll-failed');
+    });
+    this.poller.step();
+  }
+
+  private stopPolling(): void {
+    this.poller?.stop();
+    this.poller = undefined;
+    clearTimeout(this.displayTimer);
+    this.displayTimer = undefined;
   }
 
   /** attach data handler + diagnostics + auto-recovery to a transport */
@@ -186,7 +228,10 @@ export class DeviceController {
       }
     };
     transport.onClose = (reason) => {
-      if (!signal.aborted && this.transport === transport && this.state.connected && !this.recovering) this.log('warn', t('log.readClosed').replace('{r}', reason));
+      if (!signal.aborted && this.transport === transport && this.state.connected && !this.recovering) {
+        this.log('warn', t('log.readClosed').replace('{r}', reason));
+        if (this.poller) void this.disconnect('read-closed');
+      }
     };
   }
 
@@ -282,8 +327,23 @@ export class DeviceController {
 
   async disconnect(reason = 'user'): Promise<void> {
     this.monitoring = false;
+    const pending = reason === 'user' && this.poller?.pending && this.transport;
     const signal = this.invalidate();
+    // Invalidate queued writes immediately. Keep just the final C3 read alive
+    // for a bounded time, even when the device never replies.
+    const tail = pending && new Promise<void>(resolve => {
+      const done = () => { clearTimeout(timer); off(); resolve(); };
+      const off = this.on('measurement', done);
+      const timer = setTimeout(done, 80);
+      pending.setDataHandler(data => {
+        if (signal.aborted || this.transport !== pending) return;
+        this.parser.push(data, frame => {
+          if (frame.reg === REG.MEAS) this.onFrame(frame);
+        });
+      });
+    });
     return this.enqueue(async () => {
+      if (tail) await tail;
       await this.release();
       if (signal.aborted) return;
       this.state.connected = false;
@@ -293,6 +353,7 @@ export class DeviceController {
   }
 
   private async release(graceful = true): Promise<void> {
+    this.stopPolling();
     const tp = this.transport;
     if (!tp) return;
     this.transport = null;
@@ -325,7 +386,9 @@ export class DeviceController {
   // ---------- data path ----------
 
   private onData(data: Uint8Array): void {
+    const previous = this.lastGroupTs;
     this.parser.push(data, (f) => this.onFrame(f));
+    if (this.lastGroupTs !== previous) this.poller?.step(true);
   }
 
   /** resolve true as soon as any RX arrives within ms */
@@ -338,38 +401,41 @@ export class DeviceController {
 
   private onFrame(f: Frame): void {
     if (f.header !== HEADER_RX) return;
+    if ((f.reg === REG.MODEL_NAME || f.reg === REG.SNAPSHOT) && f.group !== GROUP.READ) return;
     this.rxSeen = true;
-    const now = Date.now();
     const measured = f.group === GROUP.READ && f.reg === REG.MEAS && f.len === 12;
+    const decoded = decodeRx(f.reg, f.payload);
     if (f.reg === REG.MEAS) {
       if (!measured) return;
-      const { telemetry } = decodeRx(f.reg, f.payload);
+      const { telemetry } = decoded;
       if (!telemetry || Object.values(telemetry).some(v => !Number.isFinite(v) || v < 0)) return;
     }
     if (measured) {
+      // One timestamp for chart, recorder and power analysis. Multiple frames can
+      // share one USB chunk and one browser clock tick. Keep their wire order.
+      const now = Math.max(this.epochMs + performance.now(), this.lastGroupTs + 0.001);
       if (this.lastGroupTs) {
         const since = now - this.lastGroupTs;
         if (since > 0 && since < 3000) {
           this.state.telemetryPeriodMs = this.state.telemetryPeriodMs
             ? Math.round(this.state.telemetryPeriodMs * 0.7 + since * 0.3)
-            : since;
+            : Math.round(since);
         }
       }
       this.lastGroupTs = now;
     }
     const regHex = f.reg.toString(16).padStart(2, '0');
     this.log('rx', `RX reg=${regHex} len=${f.len}`, frameBytes(f));
-    this.applyFrame(f);
+    this.applyFrame(f, decoded);
     if (measured) this.emit('measurement', this.state);
     this.emit('telemetry', this.state);
   }
 
-  private applyFrame(f: Frame): void {
-    const r = decodeRx(f.reg, f.payload);
+  private applyFrame(f: Frame, r: ReturnType<typeof decodeRx>): void {
     const s = this.state;
     switch (r.kind) {
       case 'telemetry':
-        Object.assign(s.telemetry, r.telemetry, { ts: Date.now() });
+        Object.assign(s.telemetry, r.telemetry, { ts: f.reg === REG.MEAS ? this.lastGroupTs : Date.now() });
         break;
       case 'status':
         Object.assign(s.status, r.status);
@@ -396,8 +462,8 @@ export class DeviceController {
         break;
     }
     if (f.reg !== 0xff || r.kind === 'snapshot') {
-      this.emitState();
-      if (this.snapResolve) {
+      this.emitState(f.reg === REG.MEAS && !!this.poller);
+      if (r.snapshot && this.snapResolve) {
         const r2 = this.snapResolve;
         this.snapResolve = null;
         r2();
@@ -405,8 +471,18 @@ export class DeviceController {
     }
   }
 
-  private emitState(): void {
+  private emitState(batch = false): void {
     this.emit('state', this.state);
+    if (batch) {
+      this.displayTimer ??= setTimeout(() => {
+        this.displayTimer = undefined;
+        this.emit('display', this.state);
+      }, 100);
+    } else {
+      clearTimeout(this.displayTimer);
+      this.displayTimer = undefined;
+      this.emit('display', this.state);
+    }
   }
 
   // ---------- TX commands (safe wrappers) ----------
@@ -418,6 +494,7 @@ export class DeviceController {
     if (!t || !this.activeSignal) throw new Error('not connected');
     const signal = this.activeSignal;
     signal.throwIfAborted();
+    if (bytes[1] === GROUP.WRITE) this.poller?.defer(120);
     this.log('tx', hex(bytes), bytes);
     this.writeQueue = this.writeQueue.then(async () => {
       signal.throwIfAborted();
@@ -482,9 +559,15 @@ export class DeviceController {
 
   /** Session lock switch: locked=true sends CMD_1 (session enabled, panel may be locked); false sends CMD_2 (session closed, panel operable). */
   async setPanelLock(locked: boolean): Promise<void> {
+    const signal = this.activeSignal;
+    if (!locked) this.stopPolling();
     await this.sendFrame(encodeFrame(HEADER_TX, GROUP.SESSION, 0x00, locked ? 1 : 0));
-    await this.sleep(60);
-    if (locked) await this.readAndWaitSnapshot();
+    await this.sleep(60, signal);
+    if (locked) {
+      await this.readAndWaitSnapshot();
+      signal?.throwIfAborted();
+      this.startPolling();
+    }
   }
 
   /** write a preset slot (M1..M6). Note: does NOT change the main setpoint. */
@@ -522,10 +605,19 @@ export class DeviceController {
   /** Send a snapshot read and wait for it to actually apply (eliminates the flipping caused by reading stale values). */
   private async readAndWaitSnapshot(): Promise<void> {
     const signal = this.activeSignal;
-    const p = this.expectSnapshot();
-    await this.sendFrame(encodeFrame(HEADER_TX, GROUP.READ, REG.SNAPSHOT, 0));
-    await p;
-    signal?.throwIfAborted();
+    const poller = this.poller;
+    if (poller) poller.paused = true;
+    try {
+      const p = this.expectSnapshot();
+      await this.refreshSnapshot();
+      await p;
+      signal?.throwIfAborted();
+    } finally {
+      if (poller) {
+        poller.paused = false;
+        poller.step();
+      }
+    }
   }
 
   // ---------- helpers ----------

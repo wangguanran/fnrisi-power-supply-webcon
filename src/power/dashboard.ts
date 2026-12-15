@@ -11,7 +11,12 @@ import './dashboard.css';
 
 export function initPower(device: DeviceController) {
   const listeners = new Set<()=>void>();
-  const notify = () => listeners.forEach(fn=>fn());
+  let pendingRender: number | undefined;
+  function notify() {
+    window.clearTimeout(pendingRender);
+    pendingRender = undefined;
+    listeners.forEach(fn=>fn());
+  }
   let points: PowerPoint[] = [];
   let label = '等待采样';
   let origin: number | undefined;
@@ -130,13 +135,14 @@ export function initPower(device: DeviceController) {
   });
   device.on('measurement',s=>{
     if (device.readOnly || points.length>=200000) return;
-    const now = performance.now();
+    const now = s.telemetry.ts;
     origin ??= now;
     const t = (now-origin)/1000;
-    if (points.length && t <= points[points.length-1].t) return;
     points.push({t,v:s.telemetry.outputVoltage!,ma:s.telemetry.outputCurrent!*1000});
-    last = Date.now();
-    notify();
+    last = now;
+    // Store every C3 immediately. Only the expensive views of the full series are batched.
+    if (points.length <= 2 || points.length === 200000) notify();
+    else pendingRender ??= window.setTimeout(notify, 250);
   });
   return {
     reset,

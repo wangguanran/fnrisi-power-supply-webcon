@@ -2,6 +2,7 @@
 // - series visibility & primary (Y-axis) selection, smoothing toggle
 // - crisp DPR rendering, X/Y tick labels, drag-to-pan, wheel-to-zoom, follow-tail mode
 import type { DeviceState } from '../protocol/types';
+import { csvTimestamp } from '../power/csv';
 import { t } from '../i18n';
 import { fmtCurrSplit, fmtPowerSplit } from './format';
 
@@ -519,7 +520,7 @@ export class TelemetryChart {
       const s = String(v);
       return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
     };
-    const rows = pts.map((p) => [new Date(p.t).toISOString(), ...p.values.map((v) => esc(v))].join(','));
+    const rows = pts.map((p) => [csvTimestamp(p.t), ...p.values.map((v) => esc(v))].join(','));
     return '\ufeff' + [head.join(','), ...rows].join('\r\n') + '\r\n';
   }
 }

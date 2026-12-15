@@ -3,6 +3,7 @@ import type { DeviceController } from '../../device/controller';
 import { Sampler, loadSessionRows } from '../../session/sampler';
 import { deleteSession, listSessions, onSessionsChanged, type SessionMeta } from '../../storage/sessions';
 import { exportPowerRecord } from '../../power/records';
+import { csvTimestamp } from '../../power/csv';
 import { loadChartPrefs, loadSettings, saveChartPrefs, saveSettings } from '../../storage/settings';
 import { download } from '../../storage/export';
 import { fmtClockMs } from '../../ui/format';
@@ -177,7 +178,10 @@ export function initRecordTab(root: HTMLElement, opts: RecordTabOptions): void {
   on(q('#rc-png', root), 'click', () => chart.exportPng());
   on(q('#rc-csv-live', root), 'click', () => download(`chart-${Date.now()}.csv`, chart.exportCsv()));
 
+  let statusTimer: number | undefined;
   const renderStatus = (): void => {
+    window.clearTimeout(statusTimer);
+    statusTimer = undefined;
     const st = sampler.getStatus();
     $start.disabled = st.running;
     $stop.disabled = !st.running;
@@ -188,7 +192,10 @@ export function initRecordTab(root: HTMLElement, opts: RecordTabOptions): void {
         ? `${t('rec.statusStopped')} ${st.count}${t('rec.pointUnit')}`
         : t('rec.statusIdle'));
   };
-  sampler.onStatusChange(renderStatus);
+  sampler.onStatusChange(st => {
+    if (!st.running || st.count === 0 || st.error) renderStatus();
+    else statusTimer ??= window.setTimeout(renderStatus, 250);
+  });
   window.addEventListener('pagehide', () => { void sampler.stop(); });
   window.addEventListener('beforeunload', () => { void sampler.stop(); });
   document.addEventListener('visibilitychange', () => {
@@ -251,7 +258,7 @@ export function initRecordTab(root: HTMLElement, opts: RecordTabOptions): void {
       if (m.power) return exportPowerRecord(m);
       const rows: (string | number | undefined)[][] = [];
       await loadSessionRows(m.id, (r) =>
-        rows.push([new Date(r.ts).toISOString(), r.vin, r.vout, r.iout, r.pout, r.temp, r.ah, r.wh, r.out, r.prot, r.mode]));
+        rows.push([csvTimestamp(r.ts), r.vin, r.vout, r.iout, r.pout, r.temp, r.ah, r.wh, r.out, r.prot, r.mode]));
       download(`${m.name}.csv`, csvOf(rows));
     });
     on(del, 'click', async () => {

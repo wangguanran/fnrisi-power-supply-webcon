@@ -59,8 +59,7 @@ export function initPresetTab(root: HTMLElement, device: DeviceController): void
       c.cur.textContent = t('preset.deviceNow') + ` ${p.voltage.toFixed(2)} V / ${p.current.toFixed(3)} A`;
     });
   }
-  device.on('state', syncInputs);
-  device.on('telemetry', syncInputs);
+  device.on('display', syncInputs);
   syncInputs();
 }
 
@@ -95,7 +94,6 @@ export function initProtectTab(root: HTMLElement, device: DeviceController): voi
       if (v !== undefined && document.activeElement !== inp) inp.value = String(Number(v.toFixed(2)));
     }
   };
-  device.on('state', sync);
-  device.on('telemetry', sync);
+  device.on('display', sync);
   sync();
 }

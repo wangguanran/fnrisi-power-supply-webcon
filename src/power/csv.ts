@@ -9,12 +9,21 @@ const legacyHeaders = [
   'time,vin,vout,iout,pout,temp,ah,wh,out,prot,mode',
 ];
 
+/** Preserve sub-ms samples without changing the original whole-ms UTC format. */
+export function csvTimestamp(timestamp: number): string {
+  const ms = Math.floor(timestamp);
+  const ns = Math.round((timestamp - ms) * 1e6);
+  if (ns === 1e6) return new Date(ms + 1).toISOString();
+  const iso = new Date(ms).toISOString();
+  return ns ? iso.slice(0, -1) + String(ns).padStart(6, '0') + 'Z' : iso;
+}
+
 /** Import synchronized voltage and current. Always recompute power from V × mA. */
 export function parseCsv(input: string): PowerPoint[] {
   const points: PowerPoint[] = [];
   let first = true;
   let legacyWidth = 0, voltageIndex = 1;
-  let firstMs: number | undefined;
+  let origin: { ms: number; ns: number } | undefined;
   for (const [index, line] of input.split(/\r\n|\r|\n/).entries()) {
     if (!line.trim()) continue;
     const cells = line.split(/[,，;\t]/).map(s => s.trim().replace(/^"(.*)"$/, '$1').trim());
@@ -33,12 +42,16 @@ export function parseCsv(input: string): PowerPoint[] {
     let t = Number(cells[0]);
     if (legacyWidth) {
       if (cells.length !== legacyWidth) throw new Error(`第 ${index + 1} 行的列数与原版导出表头不符`);
-      const ms = Date.parse(cells[0]);
-      if (!Number.isFinite(ms) || new Date(ms).toISOString() !== cells[0]) {
+      const extra = /^(.+\.\d{3})(\d{3,6})Z$/.exec(cells[0]);
+      const iso = extra ? extra[1] + 'Z' : cells[0];
+      const ms = Date.parse(iso);
+      if (!Number.isFinite(ms) || new Date(ms).toISOString() !== iso) {
         throw new Error(`第 ${index + 1} 行不是有效的 ISO UTC 采样时间`);
       }
-      firstMs ??= ms;
-      t = (ms - firstMs) / 1000;
+      // Subtract epoch milliseconds before scaling, avoiding loss of precision.
+      const ns = extra ? Number(extra[2].padEnd(6, '0')) : 0;
+      origin ??= { ms, ns };
+      t = ((ms - origin.ms) * 1e6 + ns - origin.ns) / 1e9;
     }
     const v = Number(cells[voltageIndex]);
     const ma = Number(cells[voltageIndex + 1]) * (legacyWidth ? 1000 : 1);
