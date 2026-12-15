@@ -43,7 +43,11 @@ function installPort({ replies, query, GROUP }) {
           } else reply(reg);
         } });
         if (document.querySelector('#sel-rate').value === '0')
-          push = setInterval(() => { state.pushes++; reply(query[2]); }, 100);
+          push = setInterval(() => {
+            if (state.hold) return;
+            state.pushes++;
+            reply(query[2]);
+          }, 100);
       },
       async close() { stop(); state.closed = true; },
     };
@@ -95,6 +99,36 @@ async function checkLiveCurve(page) {
   await waitForTail(end + 0.25);
   const [newStart, newEnd] = await bounds();
   assert.ok(newStart > start && Math.abs(newEnd - newStart - 0.5) < 1e-6);
+
+  // Keep the port open but hold new frames so the empty state is observable.
+  await page.evaluate(() => { window.portTest.hold = true; });
+  await page.click('.pa-ranges [data-range="10"]');
+  await page.click('#tab-analysis [data-do=exact]');
+  await page.fill('.pa-exact [name=from]', '0.1');
+  await page.fill('.pa-exact [name=to]', '0.2');
+  await page.click('.pa-exact .primary');
+  await page.waitForSelector('.pa-selection rect');
+  const selected = await frozen();
+  const clear = page.locator('#tab-analysis [data-do=clear]');
+  await clear.click();
+  await page.click('.backdrop .dialog button.ghost');
+  assert.deepEqual(await frozen(), selected);
+  assert.ok(await page.isVisible('.pa-selection rect'));
+  await clear.click();
+  await page.click('.backdrop .dialog button.danger');
+  await page.waitForSelector('#tab-analysis .pa-empty');
+  assert.ok(await graph.isHidden());
+  assert.ok(await page.isDisabled('#tab-analysis [data-do=csv]'));
+  assert.ok(await page.isDisabled('#tab-analysis [data-do=mcp]'));
+  assert.ok(await page.isEnabled('#btn-disconnect'));
+  assert.equal(await page.evaluate(() => window.portTest.closed), false);
+  await page.evaluate(() => { window.portTest.hold = false; });
+  await graph.waitFor();
+  await waitForTail(0);
+  assert.equal((await bounds())[0], 0);
+  assert.equal(await activeRange.getAttribute('data-range'), '10');
+  assert.equal(await page.locator('.pa-selection rect').count(), 0);
+  await waitForTail((await bounds())[1]);
   await page.click('[data-tab=meter]');
 }
 

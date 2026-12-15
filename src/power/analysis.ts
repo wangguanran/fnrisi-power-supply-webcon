@@ -1,4 +1,5 @@
 import { q } from '../ui/dom';
+import { confirmDialog } from '../ui/confirm';
 import { fmtClock, fmtScaled } from '../ui/format';
 import type { PowerContext } from './context';
 import { boundary, type PowerPoint, type PowerSummary } from './stats';
@@ -88,6 +89,7 @@ function renderPlot(el: HTMLElement, points: readonly PowerPoint[], metric: Metr
 
 export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
   root.innerHTML = `<div class="pa-head"><h2>功耗分析</h2><span class="pa-source"></span><span class="spacer"></span>
+      <button data-do="clear" disabled>清空</button>
       <button data-do="csv" disabled>导出 CSV</button><button data-do="mcp" class="primary" disabled>MCP 分析</button></div>
     <div class="pa-empty pa-card"><p></p><button data-do="reset" hidden>恢复全程</button>
       <button data-do="meter">返回仪表盘</button> <button data-do="records">测试记录</button></div>
@@ -143,6 +145,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
   const edit = mountWindowEditor(editor, setWindow);
   const ranges = Array.from(root.querySelectorAll<HTMLButtonElement>('.pa-ranges [data-range]'));
   const follow = get('[data-do=follow]') as HTMLButtonElement;
+  const clear = get('[data-do=clear]') as HTMLButtonElement;
   const viewport = new TraceViewport();
   const from = get('[name=from]') as HTMLInputElement, to = get('[name=to]') as HTMLInputElement;
   let metric: Metric = 'ma', plot: ReturnType<typeof renderPlot> | undefined;
@@ -151,6 +154,39 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
   let drag: { id: number; x: number; view: Interval; anchor?: number; selection?: Interval; moved?: boolean } | null = null;
   let hover: number | null = null;
   let scheduled = false;
+
+  function resetTrace(points: readonly PowerPoint[], seconds: number) {
+    source = points;
+    viewport.follow(seconds);
+    summary = plot = undefined;
+    drag = hover = null;
+    form.hidden = editor.hidden = true;
+    get('.pa-note').textContent = '';
+    get('.pa-draw').replaceChildren();
+    get('.pa-stats').replaceChildren();
+    get('tbody').replaceChildren();
+  }
+
+  async function clearAnalysis() {
+    const { points, sessionId } = ctx.current();
+    const replay = ctx.isReplay();
+    const ok = await confirmDialog(replay ? {
+      title: '清空当前回放？', body: '将返回本次采样，保留测试记录和后台采集的数据。', okText: '清空回放',
+    } : {
+      title: '清空功耗分析？',
+      body: '将清空本次分析的全部采样、选区和统计，已保存的测试记录不受影响。',
+      detail: sessionId ? '仅清空当前页面。本机服务保留原始数据，新采样沿用原时间轴。'
+        : '未保存的数据将无法恢复。设备保持连接时，从下一个采样点重新计时。',
+      okText: '确认清空', danger: true,
+    });
+    if (!ok || root.hidden || ctx.points() !== points) return;
+    ctx.clearCapture();
+    if (!replay) {
+      // Resume following from the new first point without losing the chosen time scale.
+      resetTrace(ctx.points(), viewport.seconds);
+      previousChoice = ctx.window();
+    }
+  }
 
   function empty(text: string) {
     get('.pa-empty p').textContent = text;
@@ -171,21 +207,21 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     if (root.closest('[hidden]') || !root.clientWidth) return;
     const { points, live, source: name } = ctx.current();
     get('.pa-source').textContent = name;
+    clear.disabled = !points.length;
+    clear.title = ctx.isReplay() ? '清空回放，返回本次采样' : '清空本次功耗分析数据';
     probe.hidden = true;
-    if (points.length < 2) {
-      empty(points.length ? '已收到首个采样点，等待下一次测量。' : '暂无采样。请连接电源或从测试记录中选择一条记录。');
-      return;
-    }
     const current = ctx.window();
     if (source !== points) {
-      source = points;
-      viewport.follow(current === 0 && live ? 60 : windowSeconds(current ?? 0));
-      summary = plot = undefined;
-      drag = hover = null;
+      resetTrace(points, current === 0 && live ? 60 : windowSeconds(current ?? 0));
     } else if (current !== previousChoice && current !== null) {
       viewport.follow(windowSeconds(current));
     }
     previousChoice = current;
+    if (points.length < 2) {
+      empty(points.length ? '已收到首个采样点，等待下一次测量。'
+        : live ? '等待新的采样数据…' : '暂无采样。收到新数据后会自动更新，也可从测试记录载入。');
+      return;
+    }
     const view = drag?.anchor !== undefined ? drag.view : viewport.bounds(points);
     const selection = drag?.selection ?? (current === null ? ctx.range() : null);
     const [start, end] = selection ?? view;
@@ -320,6 +356,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     const button = (e.target as Element).closest('button');
     if (!button || button.disabled) return;
     const d = button.dataset;
+    if (d.do === 'clear') return clearAnalysis();
     if (d.do === 'meter' || d.do === 'mcp' || d.do === 'records') return ctx.open(d.do);
     if (d.do === 'reset') select(null);
     if (d.metric) { metric = d.metric as Metric; schedule(); }
@@ -359,7 +396,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
 
   const relativeX = (e: MouseEvent) => e.clientX - graph.getBoundingClientRect().left;
   document.addEventListener('keydown', e => {
-    if (root.hidden || e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+    if (root.hidden || e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open], .backdrop .dialog')) return;
     if (e.target instanceof Element && e.target.closest('input, select, textarea')) return;
     if (drag || ctx.window() === null) cancelSelection();
   });

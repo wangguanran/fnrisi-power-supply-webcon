@@ -214,7 +214,11 @@ export function mountMcp(root: HTMLElement, ctx: PowerContext): void {
     try {
       const params = pasted() ? args : await checkedSessionArgs(args, () => ctx.current().sessionId, checkService);
       if (version !== revision || root.hidden) return;
-      const source = pasted() ? '以下采样数据' : '指定采集会话。若会话不匹配请停止，不要切换到其他记录';
+      // list_test_stages reads the complete service session, including samples
+      // cleared only in the browser. Scope the requested report to this page.
+      const first = ctx.points()[0]?.t;
+      const afterClear = stages() && first > 0 ? `。仅报告从 ${first} 秒开始的部分，忽略此前的采样` : '';
+      const source = pasted() ? '以下采样数据' : '指定采集会话。若会话不匹配请停止，不要切换到其他记录' + afterClear;
       await copy(`请用本机 DPS-150P MCP 工具 ${tool.name} 分析${source}。报告结果、单位及采样缺口。\n` + pretty(params));
     } catch (e) {
       if (version === revision) note.textContent = e instanceof Error ? e.message : String(e);

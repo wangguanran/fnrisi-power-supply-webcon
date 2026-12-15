@@ -6,6 +6,8 @@ export interface PowerContext {
   points(): readonly PowerPoint[];
   source(): string;
   current(): PowerSource;
+  isReplay(): boolean;
+  clearCapture(): void;
   subscribe(fn: () => void): () => void;
   range(): [number, number] | null;
   select(range: [number, number] | null): void;

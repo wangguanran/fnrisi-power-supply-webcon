@@ -23,6 +23,7 @@ export function initPower(device: DeviceController) {
   let label = '等待采样';
   let origin: number | undefined;
   let sessionId: string | undefined;
+  let monitorCount = 0, clearedThrough = 0;
   let last = 0;
   let saved: PowerSource | null = null;
   let liveWindow: PowerWindow = 0, replayWindow: PowerWindow = 0;
@@ -64,6 +65,14 @@ export function initPower(device: DeviceController) {
   }
   const ctx: PowerContext = {
     current, open, points:()=>current().points, source:()=>current().source,
+    isReplay: () => saved !== null,
+    clearCapture() {
+      if (saved) return ctx.resume();
+      // Drop only the analysis buffer. The serial port, recorder and local
+      // service keep running. Exclude any remaining pages of known history.
+      if (sessionId) reset(label, sessionId, monitorCount);
+      else reset(device.isOpen() ? liveLabel() : '等待采样');
+    },
     subscribe(fn) { listeners.add(fn); return ()=>listeners.delete(fn); },
     range: selectedRange,
     window: () => range ? null : choice(),
@@ -162,8 +171,10 @@ export function initPower(device: DeviceController) {
   window.addEventListener('hashchange',show);
   show();
 
-  function reset(source:string, id?:string) {
+  function liveLabel() { return '实时采集 · ' + new Date().toLocaleTimeString(); }
+  function reset(source:string, id?:string, skipHistory = 0) {
     sessionId = id;
+    monitorCount = clearedThrough = skipHistory;
     origin = undefined;
     label = source;
     points = [];
@@ -181,7 +192,7 @@ export function initPower(device: DeviceController) {
     connected = s.connected;
     if (fresh) {
       directSession = device.sessionNumber;
-      reset('实时采集 · '+new Date().toLocaleTimeString());
+      reset(liveLabel());
     } else {
       if (!connected) label = label.replace('实时采集','采集已停止');
       else if (!device.readOnly) label = label.replace('采集已停止','实时采集');
@@ -201,8 +212,12 @@ export function initPower(device: DeviceController) {
   });
   return {
     reset,
-    append(chunk:PowerPoint[],timestamp:number) {
-      points.push(...chunk);
+    append(chunk:PowerPoint[], timestamp:number, start:number, count:number) {
+      monitorCount = count;
+      // Keep the service time axis so MCP and CSV refer to the same samples.
+      const skip = clearedThrough - start;
+      if (skip >= chunk.length) return;
+      points.push(...(skip > 0 ? chunk.slice(skip) : chunk));
       last = timestamp;
       notify();
     },

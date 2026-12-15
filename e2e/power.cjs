@@ -80,6 +80,19 @@ async function checkMetric(page, metric, label, unit, average, peak, minimum) {
       assert.equal(result.duration_s, 2);
       assert.ok(Math.abs(result.average_power_mw - .0006) < 1e-12);
       assert.equal(await page.isVisible('#mc-paste'), false);
+      // Clearing a replay must not delete the stored trace.
+      await page.click('[data-mc=back]');
+      const clear = page.locator('#tab-analysis [data-do=clear]');
+      await clear.click();
+      await page.click('.backdrop .dialog button.primary');
+      await page.waitForSelector('#tab-analysis .pa-empty');
+      assert.ok(await clear.isDisabled());
+      assert.equal(await page.locator('.pa-line, .pa-avg, #tab-analysis tbody tr').count(), 0);
+      assert.ok(await page.isHidden('.power-replay'));
+      await page.click('#tab-analysis [data-do=records]');
+      await page.click('.pr-item:has-text("选区") [data-op=open]');
+      await page.waitForSelector('.pa-tag:has-text("选定区间")');
+      assert.match(await page.innerText('.pa-avg'), /0\.6\s*µW/);
       assert.deepEqual(errors, []);
       await page.close();
     }

@@ -60,7 +60,7 @@ export function localMonitor(device:DeviceController, power:ReturnType<typeof in
         }
         if (!more) device.monitor({...data.state,connected:true},false);
       }
-      if (data.points.length) power.append(data.points,data.updatedAt);
+      if (data.points.length) power.append(data.points,data.updatedAt,data.start,data.count);
       if (!more) {
         showRate?.(data.rateHz, data.receivedHz, data.live && !closing);
         initial=false;
