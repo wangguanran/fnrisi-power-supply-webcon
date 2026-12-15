@@ -16,6 +16,9 @@ export interface PowerSummary {
   peak_power_mw: number;
   min_power_mw: number;
   peak_current_ma: number;
+  min_current_ma: number;
+  peak_voltage_v: number;
+  min_voltage_v: number;
   energy_mwh: number;
   charge_mah: number;
   max_gap_s: number;
@@ -102,7 +105,8 @@ export function summarize(points: readonly PowerPoint[], start?: number, end?: n
   let prevT: number | undefined;
   let prevV = 0, prevMa = 0, prevMw = 0;
   let vs = 0, mas = 0, mws = 0;
-  let peakMa = 0, peakMw = 0, minMw = Infinity;
+  let peakMa = 0, peakMw = 0, peakV = 0;
+  let minMa = Infinity, minMw = Infinity, minV = Infinity;
   const range = visitRange(points, start, end, (t, v, ma, mw) => {
     if (prevT !== undefined) {
       const dt = t - prevT;
@@ -112,7 +116,10 @@ export function summarize(points: readonly PowerPoint[], start?: number, end?: n
     }
     minMw = Math.min(minMw, mw);
     peakMw = Math.max(peakMw, mw);
+    minMa = Math.min(minMa, ma);
     peakMa = Math.max(peakMa, ma);
+    minV = Math.min(minV, v);
+    peakV = Math.max(peakV, v);
     prevT = t;
     prevV = v;
     prevMa = ma;
@@ -129,6 +136,9 @@ export function summarize(points: readonly PowerPoint[], start?: number, end?: n
     peak_power_mw: peakMw,
     min_power_mw: minMw,
     peak_current_ma: peakMa,
+    min_current_ma: minMa,
+    peak_voltage_v: peakV,
+    min_voltage_v: minV,
     energy_mwh: mws / 3600,
     charge_mah: mas / 3600,
     method: 'time_weighted_trapezoid',

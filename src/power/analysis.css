@@ -109,7 +109,7 @@
   line-height: 1.25;
   font-weight: 600;
   letter-spacing: -.035em;
-  color: var(--mint);
+  color: var(--signal);
   margin: 4px 0;
 }
 #tab-analysis .pa-avg small { font-size: 1.15rem; margin-left: .55rem; font-weight: 500; }
@@ -124,7 +124,6 @@
 }
 #tab-analysis dd { margin: 0; color: var(--muted); }
 #tab-analysis dt + dd { text-align: right; color: var(--text); font: 1rem var(--mono); }
-#tab-analysis dt:first-child + dd { color: var(--blue); }
 #tab-analysis details {
   border-top: 1px solid var(--thin);
   padding: 12px var(--pad);

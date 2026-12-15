@@ -7,9 +7,12 @@ import { mountWindowEditor, nearestPoint, windowLabel } from './window';
 import './analysis.css';
 
 const channels = {
-  mw: { label: '功率', unit: 'mW', color: 'mint', avg: 'average_power_mw', read: (p: PowerPoint) => p.v * p.ma },
-  ma: { label: '电流', unit: 'mA', color: 'blue', avg: 'average_current_ma', read: (p: PowerPoint) => p.ma },
-  v: { label: '电压', unit: 'V', color: 'gold', avg: 'average_voltage_v', read: (p: PowerPoint) => p.v },
+  mw: { label: '功率', unit: 'mW', color: 'mint', digits: 2, read: (p: PowerPoint) => p.v * p.ma,
+    avg: 'average_power_mw', peak: 'peak_power_mw', min: 'min_power_mw' },
+  ma: { label: '电流', unit: 'mA', color: 'blue', digits: 3, read: (p: PowerPoint) => p.ma,
+    avg: 'average_current_ma', peak: 'peak_current_ma', min: 'min_current_ma' },
+  v: { label: '电压', unit: 'V', color: 'gold', digits: 4, read: (p: PowerPoint) => p.v,
+    avg: 'average_voltage_v', peak: 'peak_voltage_v', min: 'min_voltage_v' },
 } as const;
 type Metric = keyof typeof channels;
 type Range = [number, number];
@@ -134,7 +137,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
           <div class="pa-stats"></div>
           <div class="pa-noise" hidden>电流接近零，读数可能包含底噪。</div>
           <div class="pa-warning" hidden>选区内有较长采样间隔。统计包含间隙内的插值估计，可在 MCP 中按采样段查看。</div>
-          <details><summary>时间加权平均的计算方法</summary>每个采样点用电压乘电流得到功率。将相邻两点的平均功率乘以时间差并求和，再除以选区时长。边界按线性插值计算，较长的采样间隔可能遗漏变化。</details>
+          <details><summary>时间加权平均的计算方法</summary>将所选曲线上相邻两点的平均值乘以时间差，求和后除以选区时长。功率曲线使用每个采样点的电压与电流乘积。边界按线性插值计算，较长的采样间隔可能遗漏变化。</details>
         </aside>
       </div>
       <section class="pa-card">
@@ -150,7 +153,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
   const editor = get('.pw-editor') as HTMLFormElement;
   const edit = mountWindowEditor(editor, next => ctx.setWindow(next));
   const from = get('[name=from]') as HTMLInputElement, to = get('[name=to]') as HTMLInputElement;
-  let metric: Metric = 'mw', plot: ReturnType<typeof renderPlot> | undefined;
+  let metric: Metric = 'ma', plot: ReturnType<typeof renderPlot> | undefined;
   let drag: { id: number; x: number; anchor: number; selection?: Range } | null = null;
   let scheduled = false;
 
@@ -190,7 +193,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     (get('[data-do=mcp]') as HTMLButtonElement).disabled = false;
     (get('[data-do=csv]') as HTMLButtonElement).disabled = false;
     const channel = channels[metric];
-    get('.pa-wave').style.setProperty('--signal', `var(--${channel.color})`);
+    get('.pa-top').style.setProperty('--signal', `var(--${channel.color})`);
     root.querySelectorAll<HTMLButtonElement>('[data-metric]').forEach(btn => {
       btn.setAttribute('aria-pressed', String(btn.dataset.metric === metric));
     });
@@ -201,15 +204,19 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     });
     get('[data-do=exact]').textContent = clock(s.start_s) + ' – ' + clock(s.end_s);
     get('.pa-tag').textContent = choice === null ? '选定区间' : windowLabel(choice);
-    get('.pa-legend').textContent = '均值 ' + fmtScaled(s[channel.avg], channel.unit, metric === 'v' ? 4 : 2).join(' ');
-    const [power, powerUnit] = fmtScaled(s.average_power_mw, 'mW', 2);
-    const rows = [['平均电流', ...fmtScaled(s.average_current_ma, 'mA', 3)], ['平均电压', s.average_voltage_v.toFixed(4), 'V'],
-      ['峰值功率', ...fmtScaled(s.peak_power_mw, 'mW', 2)], ['最低功率', ...fmtScaled(s.min_power_mw, 'mW', 2)],
+    const [average, unit] = fmtScaled(s[channel.avg], channel.unit, channel.digits);
+    get('.pa-legend').textContent = `均值 ${average} ${unit}`;
+    const rows = [
+      ...Object.values(channels).filter(c => c !== channel).map(c =>
+        ['平均' + c.label, ...fmtScaled(s[c.avg], c.unit, c.digits), c.color]),
+      ['峰值' + channel.label, ...fmtScaled(s[channel.peak], channel.unit, channel.digits)],
+      ['最低' + channel.label, ...fmtScaled(s[channel.min], channel.unit, channel.digits)],
       ['累计能量', ...fmtScaled(s.energy_mwh, 'mWh', 4)], ['累计电量', ...fmtScaled(s.charge_mah, 'mAh', 4)]];
     get('.pa-noise').hidden = !(s.average_current_ma > 0 && s.average_current_ma < 0.01);
-    get('.pa-stats').innerHTML = `<div>平均功率<div class="pa-avg">${power}<small>${powerUnit}</small></div>
+    get('.pa-stats').innerHTML = `<div>平均${channel.label}<div class="pa-avg">${average}<small>${unit}</small></div>
       时长 ${clock(s.duration_s)} · 时间加权</div>
-      <dl>${rows.map(([key, value, unit]) => `<dt>${key}</dt><dd>${value}</dd><dd>${unit}</dd>`).join('')}</dl>`;
+      <dl>${rows.map(([key, value, u, color]) =>
+        `<dt>${key}</dt><dd style="color:var(--${color ?? 'text'})">${value}</dd><dd>${u}</dd>`).join('')}</dl>`;
     // Freeze the time axis while moving the handles on a live recording.
     if (plot && drag) plot.highlight(s);
     else plot = renderPlot(get('.pa-draw'), points, metric, s);
@@ -305,7 +312,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     probe.hidden = false;
     probe.style.left = px + 'px';
     probe.classList.toggle('pa-flip', px > graph.clientWidth / 2);
-    get('.pa-probe span').textContent = `${clock(point.t)} · ${fmtScaled(channel.read(point), channel.unit, metric === 'v' ? 4 : 3).join(' ')}`;
+    get('.pa-probe span').textContent = `${clock(point.t)} · ${fmtScaled(channel.read(point), channel.unit, channel.digits).join(' ')}`;
   };
   graph.onpointerleave = () => { probe.hidden = true; };
   graph.onpointerup = graph.onpointercancel = graph.onlostpointercapture = e => {

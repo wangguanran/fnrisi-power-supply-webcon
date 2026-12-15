@@ -76,13 +76,17 @@ async function windows(page, width) {
   await page.waitForSelector('.kbd.float');
   await page.click('[data-tab=records]');
   await page.waitForSelector('.kbd.float', { state: 'hidden' });
-  const series = Array.from({ length: 901 }, (_, i) => [i, 1, i].join(','));
+  // 100 mA with a rising voltage gives a 1 mW/s power ramp.
+  const series = Array.from({ length: 901 }, (_, i) => [i, i / 100, 100].join(','));
   await page.setInputFiles('#tab-records input[type=file]', {
     name: 'ramp.csv', mimeType: 'text/csv', buffer: Buffer.from(['time_s,voltage_v,current_ma', ...series].join('\n')),
   });
   await page.click('[data-op=open]');
   await page.click('.pa-ranges [data-range="600"]');
   await page.waitForSelector('.pa-tag:has-text("最近 10 分钟")');
+  assert.match(await page.innerText('.pa-avg'), /100(\.0+)?\s*mA/);
+  await page.click('[data-metric=mw]');
+  await page.waitForSelector('[data-metric=mw][aria-pressed=true]');
   assert.match(await page.innerText('.pa-avg'), /600(\.0+)?\s*mW/);
   await page.click('.pa-ranges [data-range=custom]');
   await page.fill('#tab-analysis .pw-editor [name=duration]', '1.5');
@@ -90,6 +94,11 @@ async function windows(page, width) {
   await page.click('#tab-analysis .pw-editor [type=submit]');
   await page.waitForSelector('.pa-tag:has-text("最近 1.5 分钟")');
   assert.match(await page.innerText('.pa-avg'), /855(\.0+)?\s*mW/);
+  await page.click('[data-metric=v]');
+  await page.waitForSelector('[data-metric=v][aria-pressed=true]');
+  assert.match(await page.innerText('.pa-tag'), /最近 1\.5 分钟/);
+  assert.match(await page.innerText('.pa-avg'), /8\.5500\s*V/);
+  assert.match(await page.innerText('.pa-stats'), /峰值电压\s*9\.0000\s*V\s*最低电压\s*8\.1000\s*V/);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
   const [download] = await Promise.all([page.waitForEvent('download'), page.click('[data-do=csv]')]);
   const times = (await readFile(await download.path(), 'utf8')).trim().split(/\r?\n/).slice(1).map(row => Number(row.split(',')[0]));

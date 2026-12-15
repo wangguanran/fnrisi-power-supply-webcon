@@ -3,6 +3,20 @@ const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
 const { chromium } = require('playwright');
 
+async function checkMetric(page, metric, label, unit, average, peak, minimum) {
+  await page.waitForSelector(`[data-metric=${metric}][aria-pressed=true]`);
+  const stats = page.locator('.pa-stats');
+  assert.ok((await stats.innerText()).startsWith('平均' + label));
+  assert.equal((await stats.locator('.pa-avg').innerText()).replace(/\s/g, ''), average + unit);
+  const rows = await stats.locator('dt').evaluateAll(labels => Object.fromEntries(
+    labels.map(dt => [dt.textContent, dt.nextElementSibling.textContent + dt.nextElementSibling.nextElementSibling.textContent])
+  ));
+  assert.equal(rows['峰值' + label], peak + unit);
+  assert.equal(rows['最低' + label], minimum + unit);
+  for (const name of ['电流', '功率', '电压']) assert.equal('平均' + name in rows, name !== label);
+  assert.ok(rows['累计能量'] && rows['累计电量']);
+}
+
 (async () => {
   const browser = await chromium.launch({ channel: process.env.DPS150_BROWSER_CHANNEL || undefined });
   try {
@@ -19,6 +33,10 @@ const { chromium } = require('playwright');
       });
       await page.click('[data-op=open]');
       await page.waitForSelector('.pa-avg');
+      assert.equal(await page.getAttribute('[data-metric=ma]', 'aria-pressed'), 'true');
+      assert.match(await page.innerText('.pa-avg'), /0\.2\s*µA/);
+      await page.click('[data-metric=mw]');
+      await page.waitForSelector('[data-metric=mw][aria-pressed=true]');
       assert.match(await page.innerText('.pa-avg'), /0\.8\s*µW/);
       assert.equal(await page.isVisible('.pa-exact'), false);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
@@ -29,6 +47,14 @@ const { chromium } = require('playwright');
       await page.waitForSelector('.pa-exact', { state: 'hidden' });
       await page.waitForSelector('.pa-tag:has-text("选定区间")');
       assert.match(await page.innerText('.pa-avg'), /0\.6\s*µW/);
+      const range = await page.innerText('[data-do=exact]');
+      await checkMetric(page, 'mw', '功率', 'µW', '0.6', '1', '0.2');
+      await page.click('[data-metric=ma]');
+      await checkMetric(page, 'ma', '电流', 'µA', '0.15', '0.25', '0.05');
+      assert.equal(await page.innerText('[data-do=exact]'), range);
+      await page.click('[data-metric=v]');
+      await checkMetric(page, 'v', '电压', 'V', '4.0000', '4.0000', '4.0000');
+      assert.equal(await page.innerText('[data-do=exact]'), range);
 
       const [download] = await Promise.all([page.waitForEvent('download'), page.click('[data-do=csv]')]);
       const csv = await readFile(await download.path(), 'utf8');
@@ -44,6 +70,9 @@ const { chromium } = require('playwright');
       await page.click('[data-tab=records]');
       await page.click('.pr-item:has-text("选区") [data-op=open]');
       await page.waitForSelector('.pa-tag:has-text("选定区间")');
+      await checkMetric(page, 'ma', '电流', 'µA', '0.15', '0.25', '0.05');
+      await page.click('[data-metric=mw]');
+      await page.waitForSelector('[data-metric=mw][aria-pressed=true]');
       assert.match(await page.innerText('.pa-avg'), /0\.6\s*µW/);
       await page.click('[data-do=mcp]');
       await page.click('[data-mc=json]');
