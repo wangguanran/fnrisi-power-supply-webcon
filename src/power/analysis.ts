@@ -1,10 +1,10 @@
 import { q } from '../ui/dom';
 import { fmtClock, fmtScaled } from '../ui/format';
 import type { PowerContext } from './context';
-import { boundary, summarize, type PowerPoint, type PowerSummary } from './stats';
+import { boundary, type PowerPoint, type PowerSummary } from './stats';
 import { gapThreshold } from './tools';
 import { indexAtOrAfter, mountWindowEditor, nearestPoint, windowLabel, windowSeconds, type PowerWindow } from './window';
-import { visibleTrace } from './trace';
+import { summarizeTrace, visibleTrace } from './trace';
 import { TraceViewport, type Interval } from './viewport';
 import './analysis.css';
 
@@ -72,7 +72,7 @@ function renderPlot(el: HTMLElement, points: readonly PowerPoint[], metric: Metr
     <circle cx="${right}" cy="${y(tail)}" r="3.5" fill="currentColor"/></svg>`;
   const overlay = q('.pa-selection', el);
   function highlight(s: PowerSummary, selected: boolean) {
-    // Statistics may cover more than the visible span, or an entirely different interval.
+    // A saved selection can extend beyond the visible span.
     if (s.start_s >= last || s.end_s <= first) { overlay.replaceChildren(); return; }
     const a = x(Math.max(first, s.start_s)), b = x(Math.min(last, s.end_s));
     const handles = !selected || (s.start_s < first && s.end_s > last) ? '' :
@@ -104,17 +104,18 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
           </div>
           <form class="pw-editor" hidden></form>
           <div class="pa-viewbar">
-            <div class="pa-size" title="只调整曲线显示范围，统计区间不变">
+            <div class="pa-size" title="缩放曲线并按可见范围统计">
               <button data-do="zoom-out" aria-label="缩小曲线">−</button>
               <select aria-label="曲线窗口"><option value="10">10 秒</option><option value="60">1 分钟</option>
                 <option value="300">5 分钟</option><option value="600">10 分钟</option><option value="0">全程</option>
                 <option value="zoom" disabled hidden></option></select>
               <button data-do="zoom-in" aria-label="放大曲线">+</button>
             </div>
-            <button data-do="follow" title="暂停或恢复曲线跟随，采集与统计继续"></button>
+            <button data-do="follow" title="暂停或恢复视窗和统计跟随，后台采集继续"></button>
             <div class="pa-seg" role="group" aria-label="曲线拖动模式">
               <button data-mode="pan">平移</button><button data-mode="select">选区</button>
             </div>
+            <button data-do="clear-selection" title="取消选区，按当前视窗统计 (Esc)" aria-keyshortcuts="Escape" hidden>取消选区</button>
             <span class="spacer"></span><span class="pa-tail"></span>
           </div>
           <div class="pa-graph" role="group" aria-label="动态曲线"><div class="pa-draw"></div><div class="pa-probe" hidden><span></span></div></div>
@@ -154,9 +155,9 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
   const from = get('[name=from]') as HTMLInputElement, to = get('[name=to]') as HTMLInputElement;
   let metric: Metric = 'ma', plot: ReturnType<typeof renderPlot> | undefined;
   let source: readonly PowerPoint[] | undefined, previousChoice: PowerWindow | null = null;
-  let summary: PowerSummary | undefined, count = 0;
+  let summary: PowerSummary | undefined;
   let mode: 'pan' | 'select' = 'pan';
-  let drag: { id: number; x: number; view: Interval; anchor?: number; selection?: Interval } | null = null;
+  let drag: { id: number; x: number; view: Interval; anchor?: number; selection?: Interval; moved?: boolean } | null = null;
   let hover: number | null = null;
   let scheduled = false;
 
@@ -195,14 +196,14 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
       viewport.follow(windowSeconds(current));
     }
     previousChoice = current;
-    const range = drag?.selection ?? ctx.range();
+    const view = drag?.anchor !== undefined ? drag.view : viewport.bounds(points);
+    const selection = drag?.selection ?? (current === null ? ctx.range() : null);
+    const [start, end] = selection ?? view;
     let s: PowerSummary;
     try {
-      // Panning, zooming and switching channels do not change the statistic.
-      if (!summary || count !== points.length || summary.start_s !== (range?.[0] ?? points[0].t) ||
-          summary.end_s !== (range?.[1] ?? points[points.length - 1].t)) {
-        summary = summarize(points, range?.[0], range?.[1]);
-        count = points.length;
+      // The source is append-only. A paused view stays stable as new points arrive.
+      if (!summary || summary.start_s !== start || summary.end_s !== end) {
+        summary = summarizeTrace(points, start, end);
       }
       s = summary;
     }
@@ -219,13 +220,18 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     root.querySelectorAll<HTMLButtonElement>('[data-metric]').forEach(btn => {
       btn.setAttribute('aria-pressed', String(btn.dataset.metric === metric));
     });
-    const choice = drag?.selection ? null : current;
-    const active = choice && typeof choice === 'object' ? 'custom' : String(choice);
+    const pinned = viewport.fixed !== null;
+    const seconds = viewport.seconds;
+    const choice = current !== null && windowSeconds(current) === seconds ? current : seconds;
+    const active = selection || pinned ? '' : typeof choice === 'object' ? 'custom' : String(choice);
+    ctx.setView(!pinned && !seconds ? null : view);
     root.querySelectorAll<HTMLButtonElement>('.pa-ranges [data-range]').forEach(btn => {
       btn.setAttribute('aria-pressed', String(btn.dataset.range === active));
     });
     get('[data-do=exact]').textContent = clock(s.start_s) + ' – ' + clock(s.end_s);
-    get('.pa-tag').textContent = choice === null ? '选定区间' : windowLabel(choice);
+    get('.pa-tag').textContent = selection ? '选定区间' : pinned ? '当前视窗' :
+      typeof choice === 'object' || [0, 10, 60, 300, 600].includes(seconds) ? windowLabel(choice) : '当前视窗';
+    get('[data-do=clear-selection]').hidden = !selection;
     const [average, unit] = fmtScaled(s[channel.avg], channel.unit, channel.digits);
     get('.pa-legend').textContent = `均值 ${average} ${unit}`;
     const rows = [
@@ -239,13 +245,12 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
       时长 ${clock(s.duration_s)} · 时间加权</div>
       <dl>${rows.map(([key, value, u, color]) =>
         `<dt>${key}</dt><dd style="color:var(--${color ?? 'text'})">${value}</dd><dd>${u}</dd>`).join('')}</dl>`;
-    const view = drag?.anchor !== undefined ? drag.view : viewport.bounds(points);
     const draw = get('.pa-draw');
     if (!plot || plot.view[0] !== view[0] || plot.view[1] !== view[1] || plot.metric !== metric ||
         plot.width !== draw.clientWidth || plot.height !== draw.clientHeight) {
       plot = renderPlot(draw, points, metric, view);
     }
-    plot.highlight(s, choice === null);
+    plot.highlight(s, !!selection);
     renderControls(live, view, plot.tail);
     if (hover !== null && !drag) showReading(hover);
     get('.pa-warning').hidden = s.max_gap_s <= 2 || s.max_gap_s <= gapThreshold(points);
@@ -293,6 +298,22 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     viewport.follow(windowSeconds(choice));
     ctx.setWindow(choice);
   }
+  function viewChanged() {
+    // A chart gesture supersedes the previous manual selection. Keep the new
+    // zoom and pan position rather than applying the last preset again.
+    if (ctx.window() === null) {
+      ctx.clearSelection();
+      previousChoice = ctx.window();
+    }
+    schedule();
+  }
+  function cancelSelection() {
+    drag = null;
+    mode = 'pan';
+    form.hidden = editor.hidden = true;
+    get('.pa-note').textContent = '';
+    viewChanged();
+  }
   function select(range: Interval | null) {
     form.hidden = editor.hidden = true;
     get('.pa-note').textContent = '';
@@ -306,12 +327,12 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
   }
   size.onchange = () => {
     viewport.follow(Number(size.value));
-    schedule();
+    viewChanged();
   };
   function zoom(factor: number, anchor = 0.5) {
     if (!plot || drag) return;
     viewport.zoom(ctx.points(), factor, anchor);
-    schedule();
+    viewChanged();
   }
   form.onsubmit = e => {
     e.preventDefault();
@@ -329,12 +350,16 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     if (d.do === 'meter' || d.do === 'mcp' || d.do === 'records') return ctx.open(d.do);
     if (d.do === 'reset') select(null);
     if (d.metric) { metric = d.metric as Metric; schedule(); }
-    if (d.mode === 'pan' || d.mode === 'select') { mode = d.mode; schedule(); }
+    if (d.do === 'clear-selection' || d.mode === 'pan' || (d.mode === 'select' && mode === 'select')) {
+      cancelSelection();
+      return;
+    }
+    if (d.mode === 'select') { mode = 'select'; schedule(); }
     if (d.do === 'zoom-in') zoom(0.5);
     if (d.do === 'zoom-out') zoom(2);
     if (d.do === 'follow' && plot) {
       viewport.fixed = viewport.fixed ? null : plot.view;
-      schedule();
+      viewChanged();
     }
     if (d.range !== undefined) {
       form.hidden = editor.hidden = true;
@@ -364,6 +389,11 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
   });
 
   const relativeX = (e: MouseEvent) => e.clientX - graph.getBoundingClientRect().left;
+  document.addEventListener('keydown', e => {
+    if (root.hidden || e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+    if (e.target instanceof Element && e.target.closest('input, select, textarea')) return;
+    if (drag || mode === 'select' || ctx.window() === null) cancelSelection();
+  });
   function showReading(x: number) {
     if (!plot) return;
     const points = ctx.points(), time = plot.time(x);
@@ -408,9 +438,12 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     const x = relativeX(e);
     if (drag) {
       if (drag.id !== e.pointerId || Math.abs(x - drag.x) < 2) return;
+      drag.moved = true;
       if (drag.anchor === undefined) {
         const dt = (drag.x - x) * (drag.view[1] - drag.view[0]) / plot.plotWidth;
         viewport.pan(ctx.points(), drag.view, dt);
+        viewChanged();
+        return;
       } else {
         const t = plot.time(x);
         if (t === drag.anchor) return;
@@ -425,15 +458,16 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
   graph.onpointerleave = () => { hover = null; probe.hidden = true; };
   graph.onpointerup = graph.onpointercancel = graph.onlostpointercapture = e => {
     if (e.pointerId !== drag?.id) return;
-    const range = drag.selection;
+    const { selection: range, moved } = drag;
     drag = null;
     if (range && e.type === 'pointerup') select(range);
+    else if (!moved && e.type === 'pointerup' && ctx.window() === null) cancelSelection();
     else schedule();
   };
   graph.ondblclick = () => {
     if (ctx.current().live) viewport.follow();
     else viewport.follow(0);
-    schedule();
+    viewChanged();
   };
   ctx.subscribe(() => {
     if (root.hidden) {

@@ -9,6 +9,8 @@ export interface PowerContext {
   subscribe(fn: () => void): () => void;
   range(): [number, number] | null;
   select(range: [number, number] | null): void;
+  clearSelection(): void;
+  setView(bounds: [number, number] | null): void;
   window(): PowerWindow | null;
   setWindow(choice: PowerWindow): void;
   open(tab: string): void;

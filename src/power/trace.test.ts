@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { visibleTrace } from './trace';
+import { summarizeTrace, visibleTrace } from './trace';
+import { summarize } from './stats';
 import type { PowerPoint } from './stats';
 
 describe('visible power trace', () => {
+  it('uses original time-weighted readings including fractional edges after panning', () => {
+    const points = Array.from({ length: 100 }, (_, i) =>
+      ({ t: i * i / 100, v: i % 5 + 1, ma: i === 50 ? 140 : i / 10 }));
+    for (const [start, end] of [[0, 0.003], [24.3, 25.7], [25.3, 25.5], [89.8, 98.01], [1, 90]]) {
+      expect(summarizeTrace(points, start, end)).toEqual(summarize(points, start, end));
+    }
+  });
+
   it('keeps only visible readings and interpolates both edges of the plot', () => {
     const points = [150, 2, 3, 4, 95].map((ma, t) => ({ t, v: 4, ma }));
     expect(visibleTrace(points, 1.5, 2.25, 'ma', 800)).toEqual({

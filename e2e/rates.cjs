@@ -24,7 +24,7 @@ async function fixtures() {
 function installPort({ replies, query, GROUP }) {
   async function requestPort() {
     let rx, push, pending;
-    const state = window.portTest = { polls: 0, violations: [], closed: false };
+    const state = window.portTest = { polls: 0, pushes: 0, violations: [], closed: false };
     const reply = reg => rx.enqueue(Uint8Array.from(replies[reg]));
     const stop = () => { clearInterval(push); clearTimeout(pending); };
     return {
@@ -43,7 +43,7 @@ function installPort({ replies, query, GROUP }) {
           } else reply(reg);
         } });
         if (document.querySelector('#sel-rate').value === '0')
-          push = setInterval(() => reply(query[2]), 100);
+          push = setInterval(() => { state.pushes++; reply(query[2]); }, 100);
       },
       async close() { stop(); state.closed = true; },
     };
@@ -71,10 +71,13 @@ async function checkLiveCurve(page) {
   const bounds = () => graph.evaluate(el => [Number(el.dataset.start), Number(el.dataset.end)]);
   const paused = await bounds();
   assert.ok(paused[0] < paused[1]);
-  // Only the viewport pauses. Wait for newly received points, not a fixed delay.
-  await page.waitForFunction(t =>
-    Number(document.querySelector('#tab-analysis tbody tr:last-child td')?.textContent) > t + 0.4, paused[1]);
+  // The simulated port keeps pushing. All analysis values stay on the pinned interval.
+  const frozen = async () => page.locator('.pa-stats, .pa-count, #tab-analysis tbody').allInnerTexts();
+  const initial = await frozen();
+  const pushes = await page.evaluate(() => window.portTest.pushes);
+  await page.waitForFunction(n => window.portTest.pushes >= n + 6, pushes);
   assert.deepEqual(await bounds(), paused);
+  assert.deepEqual(await frozen(), initial);
   await follow.click();
   await waitForTail(paused[1] + 0.4);
   // Exercise both moving edges without waiting for a full minute of data.

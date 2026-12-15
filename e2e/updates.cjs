@@ -58,16 +58,37 @@ async function updates(page) {
 async function checkDynamicView(page) {
   const graph = page.locator('.pa-graph');
   const view = () => graph.evaluate(el => [Number(el.dataset.start), Number(el.dataset.end)]);
+  // P(t) = t mW, including at interpolated boundaries between raw samples.
+  async function checkVisibleStats() {
+    const [start, end] = await view();
+    const mean = (start + end) / 2;
+    const energy = mean * (end - start) / 3600;
+    const avg = await page.innerText('.pa-stats .pa-avg');
+    assert.equal(avg.replace(/\s/g, ''), mean.toFixed(2) + 'mW');
+    assert.equal(await page.innerText('.pa-legend'), '均值 ' + mean.toFixed(2) + ' mW');
+    const rows = await page.locator('.pa-stats dt').evaluateAll(labels => Object.fromEntries(
+      labels.map(dt => [dt.textContent, dt.nextElementSibling.textContent + dt.nextElementSibling.nextElementSibling.textContent])
+    ));
+    assert.equal(rows['累计能量'], energy.toFixed(4) + 'mWh');
+    assert.equal(rows['最低功率'], start.toFixed(2) + 'mW');
+    assert.equal(rows['峰值功率'], end.toFixed(2) + 'mW');
+  }
   await page.waitForSelector('.pa-graph[data-end="900"]');
+  await page.click('[data-metric=mw]');
+  await page.waitForSelector('[data-metric=mw][aria-pressed=true]');
   const stats = await page.innerText('.pa-stats');
+  await checkVisibleStats();
   await page.selectOption('.pa-size select', '60');
   await page.waitForSelector('.pa-graph[data-start="840"]');
+  await checkVisibleStats();
   await page.click('[data-do=zoom-in]');
   await page.waitForSelector('.pa-graph[data-start="870"]');
+  await checkVisibleStats();
   await graph.hover();
   await page.waitForSelector('.pa-probe:not([hidden])');
   await page.mouse.wheel(0, -100);
   await page.waitForFunction(() => Number(document.querySelector('.pa-graph').dataset.start) > 870);
+  await checkVisibleStats();
   const drag = async () => {
     const box = await graph.boundingBox();
     await page.mouse.move(box.x + box.width * 0.35, box.y + 100);
@@ -78,19 +99,61 @@ async function checkDynamicView(page) {
   await drag();
   await page.waitForSelector('.pa-graph[data-follow=false]');
   assert.ok((await view())[1] < 900);
-  assert.equal(await page.innerText('.pa-stats'), stats);
+  await checkVisibleStats();
+  const panned = await view();
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('[data-do=csv]')]);
+  const times = (await readFile(await download.path(), 'utf8')).trim().split(/\r?\n/).slice(1).map(row => Number(row.split(',')[0]));
+  assert.deepEqual([times[0], times.at(-1)], panned);
+  await page.click('[data-do=mcp]');
+  await page.click('[data-mc=json]');
+  const result = JSON.parse(await page.innerText('#mc-result pre'));
+  assert.deepEqual([result.start_s, result.end_s], panned);
+  assert.ok(Math.abs(result.average_power_mw - (panned[0] + panned[1]) / 2) < 1e-9);
+  await page.click('[data-mc=back]');
+  await graph.waitFor();
+  assert.deepEqual(await view(), panned);
   await page.click('[data-do=follow]');
   await page.waitForSelector('.pa-graph[data-end="900"]');
-  await page.click('[data-mode=select]');
-  await page.waitForSelector('.pa-graph[data-mode=select]');
-  await drag();
-  await page.waitForSelector('.pa-tag:has-text("选定区间")');
-  assert.ok(await page.locator('.pa-selection rect').count() > 0);
-  assert.notEqual(await page.innerText('.pa-stats'), stats);
+  await checkVisibleStats();
+  const windowStats = await page.innerText('.pa-stats');
+  const windowBounds = await view();
+  async function selectPart() {
+    await page.click('[data-mode=select]');
+    await page.waitForSelector('.pa-graph[data-mode=select]');
+    await drag();
+    await page.waitForSelector('.pa-tag:has-text("选定区间")');
+    assert.ok(await page.locator('.pa-selection rect').count() > 0);
+    assert.notEqual(await page.innerText('.pa-stats'), windowStats);
+  }
+  for (const clear of [
+    () => page.click('[data-do=clear-selection]'),
+    () => page.keyboard.press('Escape'),
+    () => page.click('[data-mode=pan]'),
+  ]) {
+    await selectPart();
+    await clear();
+    await page.waitForSelector('.pa-graph[data-mode=pan]');
+    await page.waitForSelector('.pa-selection rect', { state: 'detached' });
+    assert.deepEqual(await view(), windowBounds);
+    assert.notEqual(await page.innerText('.pa-tag'), '选定区间');
+    assert.equal(await page.innerText('.pa-stats'), windowStats);
+    await checkVisibleStats();
+  }
+  await selectPart();
+  const [a, b] = await view();
+  await page.click('[data-do=zoom-in]');
+  await page.waitForFunction(span => {
+    const { start, end } = document.querySelector('.pa-graph').dataset;
+    return Number(end) - Number(start) < span;
+  }, b - a);
+  await checkVisibleStats();
+  assert.notEqual(await page.innerText('.pa-tag'), '选定区间');
   await page.click('.pa-ranges [data-range="0"]');
   await page.waitForSelector('.pa-graph[data-start="0"]');
   assert.deepEqual(await view(), [0, 900]);
   assert.equal(await page.innerText('.pa-stats'), stats);
+  await page.click('[data-metric=ma]');
+  await page.waitForSelector('[data-metric=ma][aria-pressed=true]');
 }
 
 async function windows(page, width) {

@@ -27,6 +27,10 @@ export function initPower(device: DeviceController) {
   let saved: PowerSource | null = null;
   let liveWindow: PowerWindow = 0, replayWindow: PowerWindow = 0;
   let range: [number,number] | null = null;
+  // Snapshot the rendered window for CSV, saved records and MCP. New samples
+  // can arrive between the last chart paint and the user's export action.
+  // An unset view uses the dashboard preset. Null explicitly requests the full capture.
+  let view: [number,number] | null | undefined;
   let mcpRange: [number,number] | null = null;
   const current = (): PowerSource => saved ?? {
     source: label, sessionId, points, live: device.isOpen() && points.length < MAX_CAPTURE_POINTS, updatedAt:last,
@@ -36,8 +40,9 @@ export function initPower(device: DeviceController) {
     if (range) return range;
     // MCP edits a fixed pair. Anchor a rolling window once on entry so that
     // later samples cannot reset the active tool or overwrite its arguments.
-    if (!$('#tab-mcp').hidden) return mcpRange ??= windowRange(current().points, choice());
-    return windowRange(current().points, choice());
+    const bounds = () => view === undefined ? windowRange(current().points, choice()) : view;
+    if (!$('#tab-mcp').hidden) return mcpRange ??= bounds();
+    return bounds();
   }
 
   function open(tab:string) {
@@ -62,9 +67,12 @@ export function initPower(device: DeviceController) {
     subscribe(fn) { listeners.add(fn); return ()=>listeners.delete(fn); },
     range: selectedRange,
     window: () => range ? null : choice(),
+    clearSelection() { range = mcpRange = null; },
+    setView(bounds) { view = bounds; },
     setWindow(next) {
       if (saved) replayWindow = next;
       else liveWindow = next;
+      view = undefined;
       range = mcpRange = null;
       notify();
     },
@@ -81,10 +89,12 @@ export function initPower(device: DeviceController) {
     load(rows,name,selection=null) {
       saved = {points:rows, source:'回放 · '+name, live:false, updatedAt:0};
       replayWindow = 0;
+      view = undefined;
+      mcpRange = null;
       range = selection;
       open('analysis');
     },
-    resume() { saved=null; range=null; open('analysis'); },
+    resume() { saved=null; view=undefined; range=mcpRange=null; open('analysis'); },
     save:()=>saveSelection(current().points,selectedRange(),current().source),
     exportCsv:()=>exportPowerCsv(current().points,selectedRange(),current().source),
   };
@@ -158,6 +168,7 @@ export function initPower(device: DeviceController) {
     label = source;
     points = [];
     last = 0;
+    view = undefined;
     range = mcpRange = null;
     saved = null;
     notify();

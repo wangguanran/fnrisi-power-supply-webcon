@@ -11,7 +11,7 @@ function fit(points: readonly PowerPoint[], start: number, width: number): Inter
   return [start, start + width];
 }
 
-/** Only controls the chart. The analysis interval belongs to PowerContext. */
+/** The plotted time bounds also drive the statistics unless a subrange is selected. */
 export class TraceViewport {
   seconds = 0;
   fixed: Interval | null = null;

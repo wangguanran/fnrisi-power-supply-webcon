@@ -1,5 +1,15 @@
-import { boundary, type PowerPoint } from './stats';
+import { boundary, summarize, type PowerPoint } from './stats';
 import { indexAtOrAfter } from './window';
+
+/** Use the original ordered measurements, including the neighbours needed
+ * to interpolate both endpoints. Never average the downsampled drawing. */
+export function summarizeTrace(points: readonly PowerPoint[], start: number, end: number) {
+  const lo = Math.max(0, indexAtOrAfter(points, start) - 1);
+  const hi = indexAtOrAfter(points, end) + 1;
+  // Avoid copying large ranges when a single pass over the capture is cheaper.
+  const rows = hi - lo < points.length / 2 ? points.slice(lo, hi) : points;
+  return summarize(rows, start, end);
+}
 
 /** Render a bounded interval of an ordered capture. Preserve both edges and
  * each pixel's extrema in time order, without copying the whole capture. */
