@@ -151,7 +151,20 @@ nav.tabs [data-tab="records"]::before {
   overflow-wrap: anywhere;
 }
 .app-footer span { font-family: inherit; }
-.app-footer .version-tag-link { box-shadow: none; }
+#ft-ver, .app-version { display: inline-flex; align-items: center; gap: 8px; }
+.app-version { flex-wrap: wrap; }
+.app-version .version-tag-link {
+  padding: 2px 8px;
+  font: inherit;
+  color: var(--mint);
+  background: var(--active);
+  border-color: var(--line);
+  border-radius: 6px;
+  box-shadow: none;
+}
+.app-version .version-tag-link:hover { border-color: var(--mint); }
+#settings-about .notice { display: grid; gap: 8px; overflow-wrap: anywhere; }
+#settings-about a:not(.version-tag-link) { color: var(--blue); text-underline-offset: 3px; }
 
 /* Cards and page chrome */
 .panel, section.panel {
@@ -287,7 +300,7 @@ section.panel.tabpage:is(#tab-meter, #tab-analysis, #tab-mcp, #tab-records) {
 .dash-right .panel { margin: 0; padding: var(--pad); border-color: var(--line); }
 .dash-right .out-head { margin-bottom: 15px; }
 .dash-right .out-head h2 { margin: 0; }
-#tab-meter #kbd-toggle { font-size: 1rem; padding: 1px 9px; }
+#tab-meter #kbd-toggle { font-size: .8125rem; padding: 1px 9px; }
 #tab-meter #kbd-toggle.on { color: var(--mint); background: var(--active); border-color: var(--mint); box-shadow: none; }
 #out-setline {
   border: none;
@@ -507,6 +520,8 @@ section.panel.tabpage:is(#tab-meter, #tab-analysis, #tab-mcp, #tab-records) {
   .session-section .session-head { gap: 5px; }
   .app-footer { gap: 7px; font-size: .75rem; }
   .app-footer .spacer { display: none; }
+  #ft-ver { flex-basis: 100%; }
+  #ft-ver .ft-sep { display: none; }
 }
 @media (max-width: 360px) {
   .brand b { font-size: 1.1rem; }

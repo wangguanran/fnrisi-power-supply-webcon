@@ -1,6 +1,7 @@
 // Headless browser smoke test against the built app (no device required).
 // Verifies page mounts, no uncaught errors, tabs work, theme toggles, safe UI present.
 const { chromium } = require('playwright');
+const { version } = require('../package.json');
 
 (async () => {
   const browser = await chromium.launch({ channel: process.env.DPS150_BROWSER_CHANNEL || undefined });
@@ -16,6 +17,14 @@ const { chromium } = require('playwright');
   const title = await page.title();
   const meterCount = await page.locator('#meters .meter').count();
   const chips = await page.locator('.app-footer').textContent();
+  const forkURL = 'https://github.com/wangguanran/fnrisi-power-supply-webcon/tree/feature/dps150p-power-mcp';
+  for (const id of ['ft-ver', 'settings-about']) {
+    const badge = page.locator(`#${id} .app-version`);
+    const label = await badge.textContent();
+    if (!label.includes(`v${version}`) || !label.includes('wangguanran') ||
+        await badge.getByRole('link', { name: /GitHub Fork/, includeHidden: true }).getAttribute('href') !== forkURL)
+      errors.push(`Wrong version, author or fork URL in #${id}`);
+  }
 
   // theme toggle
   const themeBefore = await page.getAttribute('html', 'data-theme');

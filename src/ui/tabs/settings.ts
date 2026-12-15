@@ -13,6 +13,17 @@ import {
 import { h, on } from '../../ui/dom';
 import { currentLang, setLang, t } from '../../i18n';
 import { confirmDialog } from '../../ui/confirm';
+import { author, repository } from '../../../package.json';
+
+const branch = 'feature/dps150p-power-mcp';
+const external = { target: '_blank', rel: 'noopener noreferrer' };
+
+export function appVersion(): HTMLElement {
+  return h('span', { class: 'app-version' },
+    h('span', {}, `${t('foot.app')} v${__APP_VERSION__}`),
+    h('span', {}, `by ${author}`),
+    h('a', { ...external, class: 'version-tag-link', href: `${repository.url}/tree/${branch}` }, 'GitHub Fork ↗'));
+}
 
 export function initSettingsTab(
   root: HTMLElement,
@@ -25,12 +36,20 @@ export function initSettingsTab(
   root.textContent = '';
   root.append(h('h2', {}, t('page.settings')));
   let settings = getSettings();
+  const devicePanel = section(t('set.sec.info'), deviceInfoPanel());
+  devicePanel.id = 'settings-device';
+  const about = section(t('set.sec.about'), h('div', { class: 'notice' },
+    appVersion(),
+    h('div', {}, t('set.about'), ' · ',
+      h('a', { ...external, href: `${repository.url}/blob/${branch}/docs/${currentLang()}/API.md` }, t('set.apiDocs'))),
+    h('div', {}, h('a', { ...external, href: 'https://github.com/burgerwdev/fnrisi-power-supply-webcon' }, t('set.upstream')),
+      ' · ', t('set.thanks'), ' ', h('a', { ...external, href: 'https://space.bilibili.com/28447213' }, '好奇牛马'))));
+  about.id = 'settings-about';
   root.append(
     section(t('set.sec.app'), settingsForm()),
-    section(t('set.sec.info'), deviceInfoPanel()),
+    devicePanel,
     section(t('set.sec.config'), recipePanel()),
-    section(t('set.sec.about'), h('div', { class: 'notice' },
-      t('set.about'))),
+    about,
   );
 
   function deviceInfoPanel(): HTMLElement {

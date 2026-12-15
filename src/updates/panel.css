@@ -1,0 +1,36 @@
+#fw-open { font-size: .8rem; min-height: 26px; padding: 2px 8px; color: var(--mint); }
+.update-actions, .fw-heading, .fw-identity, .fw-origin {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+}
+.update-actions { margin-top: 14px; font-size: .875rem; color: var(--sec); }
+.update-actions a, #fw-dialog a { color: var(--mint); text-decoration: none; }
+.update-actions a:hover, #fw-dialog a:hover { text-decoration: underline; }
+#fw-dialog {
+  box-sizing: border-box; width: min(570px, 94vw); max-height: 90dvh; padding: clamp(16px, 3vw, 26px);
+  background: var(--panel); color: var(--text); border-radius: var(--radius);
+  border: 1px solid var(--line); box-shadow: 0 16px 64px #0004;
+  font-size: .9rem; line-height: 1.55; overflow-wrap: anywhere;
+}
+#fw-dialog::backdrop { background: rgb(4 10 19 / 62%); }
+#fw-dialog h2 { font-size: 1.25rem; color: var(--text); margin: 0; }
+.fw-heading, .fw-origin { justify-content: space-between; }
+.fw-identity { margin-block: 16px; color: var(--sec); }
+.fw-cards { border: 1px solid var(--line); border-radius: 10px; padding: 14px; background: var(--tray); }
+.fw-catalog { color: var(--sec); display: grid; gap: 6px; margin-top: 12px; }
+.fw-catalog small { color: var(--muted); margin-top: 3px; }
+.fw-details { border-top: 1px solid var(--line); padding: 12px 0; }
+.fw-details:last-child { padding-bottom: 0; }
+.fw-details summary { color: var(--text); cursor: pointer; font-weight: 600; }
+.fw-details summary:hover, .fw-ok { color: var(--mint); }
+.fw-caution { color: var(--gold); }
+.fw-details label { display: block; margin-top: 12px; color: var(--sec); }
+.fw-details input { margin-block: 6px; width: 100%; }
+.fw-details li { margin-bottom: 7px; }
+.fw-details ol { padding-left: 20px; }
+.fw-file-info { display: grid; gap: 4px; }
+.fw-file-info code { color: var(--sec); font: .825rem/1.5 var(--mono); user-select: all; }
+#fw-status { flex: 1 1 180px; }
+@media (max-width: 410px) {
+  #fw-check { flex: 1 1 100%; }
+  .fw-identity { font-size: .83rem; }
+}

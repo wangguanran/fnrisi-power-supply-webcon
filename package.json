@@ -1,7 +1,12 @@
 {
   "name": "dps150-webconsole",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.1.0",
+  "author": "wangguanran",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wangguanran/fnrisi-power-supply-webcon"
+  },
   "type": "module",
   "license": "MIT",
   "description": "FNIRSI DPS-150 WebSerial web console (non-official, open source)",

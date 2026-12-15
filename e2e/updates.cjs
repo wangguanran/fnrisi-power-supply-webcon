@@ -1,0 +1,124 @@
+// No device or real firmware required. Vendor responses are fixtures, version.json is the built asset.
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const { readFile } = require('node:fs/promises');
+const { chromium } = require('playwright');
+const { version } = require('../package.json');
+
+async function updates(page) {
+  await page.click('[data-tab=settings]');
+  await page.click('#app-check');
+  await page.waitForSelector('#settings-about [role=status]:has-text("最新版本")');
+  assert.ok((await page.innerText('#settings-about [role=status]')).includes('v' + version));
+  await page.route('**/version.json', route => route.fulfill({ json: { version: '99.1.0' } }));
+  await page.click('#app-check');
+  assert.equal(await page.getAttribute('#settings-about [role=status] a', 'href'), '/?v=99.1.0#settings');
+
+  let offline = false;
+  await page.route('**/firmware/cn/139.json', route => route.fulfill({ json: {
+    status: 1, list: [{ name: '驱动下载', list: [{ title: '数控电源APP下载', pro_ids: '41,87,139', version:'v9.0' }] }],
+  }}));
+  await page.route('**/api/download', route => offline ? route.abort() : route.fulfill({ json: {
+    categories: [{ categoryId: 'power-performance', subCategories: [{ categoryId: 'dc-power-supply',
+      products: [{ model: 'DPS-150P', firmwares: [] }, { model: 'DPS-150', firmwares: [{}] }] }] }],
+  }}));
+  await page.click('#fw-settings');
+  assert.equal(await page.inputValue('#fw-model'), 'DPS-150P');
+  await page.click('#fw-check');
+  await page.waitForSelector('#fw-check:enabled');
+  assert.match(await page.innerText('#fw-status'), /两站均未列出/);
+  assert.equal(await page.locator('.fw-download').count(), 0);
+  offline = true;
+  await page.click('#fw-check');
+  await page.waitForSelector('#fw-check:enabled');
+  assert.match(await page.innerText('#fw-status'), /另一站检查失败/);
+
+  await page.click('.fw-details:first-child summary');
+  const buffer = Buffer.from('test data');
+  const choose = name => page.setInputFiles('#fw-file', { name, mimeType: 'application/octet-stream', buffer });
+  await choose('DPS-150.bin');
+  await page.waitForSelector('.fw-details [role=status]:has-text("型号不一致")');
+  await choose('DPS-150P.bin');
+  await page.waitForSelector('.fw-file-info code');
+  await page.fill('#fw-reference', '0'.repeat(64));
+  assert.match(await page.innerText('.fw-details [role=status]'), /不一致/);
+  await page.fill('#fw-reference', createHash('sha256').update(buffer).digest('hex'));
+  assert.match(await page.innerText('.fw-details [role=status]'), /校验值一致/);
+  await page.click('#fw-guide summary');
+  assert.match(await page.innerText('#fw-guide'), /Windows 10\/11/);
+  assert.ok(await page.locator('#fw-dialog').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.click('#fw-close');
+  await page.click('#fw-open');
+  await page.selectOption('#fw-model', 'DPS-150');
+  assert.equal(await page.innerText('#fw-status'), '尚未检查');
+  assert.equal(await page.locator('.fw-file-info code').count(), 0);
+  await page.keyboard.press('Escape');
+}
+
+async function windows(page, width) {
+  await page.click('[data-tab=meter]');
+  await page.selectOption('#ps-window', '600');
+  await page.selectOption('#ps-window', 'custom');
+  const editor = page.locator('#power-strip .pw-editor');
+  await editor.locator('[name=duration]').fill('0');
+  await editor.locator('[type=submit]').click();
+  assert.match(await editor.locator('[role=alert]').innerText(), /有效时长/);
+  await editor.locator('[name=duration]').fill('45');
+  await editor.locator('[name=unit]').selectOption('s');
+  await editor.locator('[type=submit]').click();
+  await page.click('#ps-edit');
+  await editor.locator('[type=button]').click();
+  assert.match(await page.innerText('#ps-window option:checked'), /45 秒/);
+
+  await page.click('#kbd-toggle');
+  assert.equal(await page.getAttribute('#kbd-toggle', 'aria-pressed'), 'true');
+  await page.click('#in-v');
+  await page.waitForSelector('.kbd.float');
+  await page.click('[data-tab=records]');
+  await page.waitForSelector('.kbd.float', { state: 'hidden' });
+  const series = Array.from({ length: 901 }, (_, i) => [i, 1, i].join(','));
+  await page.setInputFiles('#tab-records input[type=file]', {
+    name: 'ramp.csv', mimeType: 'text/csv', buffer: Buffer.from(['time_s,voltage_v,current_ma', ...series].join('\n')),
+  });
+  await page.click('[data-op=open]');
+  await page.click('.pa-ranges [data-range="600"]');
+  await page.waitForSelector('.pa-tag:has-text("最近 10 分钟")');
+  assert.match(await page.innerText('.pa-avg'), /600(\.0+)?\s*mW/);
+  await page.click('.pa-ranges [data-range=custom]');
+  await page.fill('#tab-analysis .pw-editor [name=duration]', '1.5');
+  await page.selectOption('#tab-analysis .pw-editor [name=unit]', 'min');
+  await page.click('#tab-analysis .pw-editor [type=submit]');
+  await page.waitForSelector('.pa-tag:has-text("最近 1.5 分钟")');
+  assert.match(await page.innerText('.pa-avg'), /855(\.0+)?\s*mW/);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('[data-do=csv]')]);
+  const times = (await readFile(await download.path(), 'utf8')).trim().split(/\r?\n/).slice(1).map(row => Number(row.split(',')[0]));
+  assert.deepEqual(times, Array.from({ length: 91 }, (_, i) => 810 + i));
+  await page.click('[data-do=mcp]');
+  await page.click('[data-mc=json]');
+  const result = JSON.parse(await page.innerText('#mc-result pre'));
+  assert.equal(result.duration_s, 90);
+  assert.ok(Math.abs(result.average_power_mw - 855) < 1e-9);
+  await page.click('[data-tab=meter]');
+  assert.match(await page.innerText('#ps-window option:checked'), /45 秒/);
+}
+
+(async () => {
+  const browser = await chromium.launch({ channel: process.env.DPS150_BROWSER_CHANNEL || undefined });
+  try {
+    for (const width of [1440, 390]) {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      const errors = [];
+      page.setDefaultTimeout(8000);
+      page.on('pageerror', e => errors.push(e.message));
+      await page.goto(process.env.DPS150_PREVIEW_URL ?? 'http://localhost:4173/');
+      await updates(page);
+      await windows(page, width);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+    console.log('Version, firmware checks, local digest, rolling windows, CSV and MCP passed on desktop and mobile');
+  } finally {
+    await browser.close();
+  }
+})().catch(err => { console.error(err); process.exitCode = 1; });

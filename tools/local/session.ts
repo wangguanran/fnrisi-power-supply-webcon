@@ -2,7 +2,7 @@ import type { DeviceState } from '../../src/protocol/types';
 import type { PowerPoint } from '../../src/power/stats';
 import type { PowerSource } from '../../src/power/tools';
 import { randomUUID } from 'node:crypto';
-import { isCaptureRate, type CaptureRate } from '../../src/power/rates';
+import { MAX_CAPTURE_POINTS, isCaptureRate, type CaptureRate } from '../../src/power/rates';
 import { capture } from './device';
 import { findPort } from './port';
 
@@ -73,8 +73,8 @@ export class LocalSession {
           if (!ready) return;
           this.updatedAt = Date.now();
           this.points.push(point);
-          if (this.points.length >= 200000) {
-            this.error = '已达到本机采集上限 200000 点，记录已保留，请导出';
+          if (this.points.length >= MAX_CAPTURE_POINTS) {
+            this.error = '已达到本机采集上限 ' + MAX_CAPTURE_POINTS + ' 点，记录已保留，请导出';
             abort.abort();
           }
         },

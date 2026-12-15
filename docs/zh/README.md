@@ -9,6 +9,14 @@
 
 平均实收帧率计入有效的查询回复和自动上报。浏览器后台限速、设备响应和 USB 分批到达都会影响实收，1 ms 档不保证每毫秒都有独立读数。「录制间隔」单独决定保存哪些采样点。网页直接与本地串口通信，测量数据留在浏览器中。
 
+### 上位机和固件更新
+
+[wangguanran 维护的 Fork](https://github.com/wangguanran/fnrisi-power-supply-webcon/tree/feature/dps150p-power-mcp) 在页脚和「设置 → 关于与帮助」显示上位机版本。「检查网页更新」会检查本站发布的版本，发现更新时可在新标签页打开。请先保存当前采集。
+
+在页脚或「设置 → 设备信息」点击「固件升级」。连接时自动识别型号与 HW、FW，未连接时可选型号。点击「检查官网固件」才会访问[中国官网](https://fnirsi.cn/firmware/pid/139.html)和[国际官网](https://www.fnirsi.com/pages/manuals-firmwares?category=power-performance)的公开目录。中国官网查询经本站的[固定目录代理](../../tools/deploy/firmware.caddy)转发。查询不发送序列号、测量数据或本地文件。没有公开固件时无法判断设备是否为最新版。
+
+「核对本地固件文件」会检查文件名中的型号和文件类型，在本地计算 SHA-256，可与厂家公布的摘要比对。摘要相同仍需确认硬件版本。按照 [DPS-150P 官方手册第 6 章](https://cdn.shopify.com/s/files/1/0694/8310/2426/files/DPS-150P_Manual_28P_V1.0_EN.pdf?v=1788950376#page=19)，在 Windows 10/11 上使用升级盘复制解压后的官方固件。厂家明确警告不要用 macOS 刷写。网页不发送 BOOT 命令，也不会写入设备。
+
 > **非官方项目。** FNIRSI 为深圳市菲尼瑞斯科技有限公司注册商标。本项目为独立社区工具,基于公开社区资料实现,与厂家无隶属关系、未经授权,准确性与可靠性不作保证。**使用请自担风险。**
 >
 > 🇬🇧 English: [README.md](../../README.md) · 📖 自动化 API: [API.md](API.md) / [English API](../en/API.md)

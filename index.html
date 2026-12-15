@@ -56,7 +56,7 @@
             <div class="panel set-panel">
               <div class="out-head">
                 <h2 data-i18n="set.title">设定 <span class="og-sub">SET</span></h2>
-                <button type="button" id="kbd-toggle" data-i18n-title="kbd.toggle" title="⌨ 数字键盘">⌨</button>
+                <button type="button" id="kbd-toggle" aria-pressed="false" data-i18n-title="kbd.toggle" title="数字键盘">数字键盘 · 关</button>
               </div>
               <div class="ogs-line" id="out-setline">
                 <div class="ogs-cell">
@@ -134,7 +134,7 @@
         <span class="ft-tag" id="ft-model">--</span>
         <span class="ft-sep">·</span><span id="ft-hw">HW --</span>
         <span class="ft-sep">·</span><span id="ft-fw">FW --</span>
-        <span class="ft-sep">·</span><span id="ft-ver"></span>
+        <span id="ft-ver"><span class="ft-sep" aria-hidden="true">·</span></span>
         <span class="spacer"></span>
         <button id="btn-theme" data-i18n="foot.theme">◐ 主题</button>
         <button id="btn-lang" data-i18n="foot.lang">语言:中文</button>

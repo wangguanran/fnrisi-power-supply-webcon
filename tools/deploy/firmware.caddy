@@ -1,0 +1,23 @@
+# Add inside the console's site block. Only the two public catalogues, never firmware bytes.
+@fnirsi_catalog {
+	method GET
+	path_regexp fnirsi_model ^/firmware/cn/(139|41)[.]json$
+}
+handle @fnirsi_catalog {
+	rewrite * /firmware/pid/{re.fnirsi_model.1}.html?
+	reverse_proxy https://fnirsi.cn {
+		method GET
+		header_up -*
+		header_up Host fnirsi.cn
+		header_up X-Requested-With XMLHttpRequest
+		header_up Accept application/json
+		header_down -Set-Cookie
+		header_down Content-Type "application/json; charset=utf-8"
+		header_down Cache-Control "no-store"
+		header_down Access-Control-Allow-Origin "*"
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 10s
+		}
+	}
+}

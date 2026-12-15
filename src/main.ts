@@ -6,12 +6,13 @@ import { CAPTURE_RATES, isCaptureRate, type CaptureRate } from './power/rates';
 import { localMonitor } from './power/monitor';
 import { createApi } from './api/facade';
 import { DeviceController } from './device/controller';
+import { mountUpdates } from './updates/panel';
 import { initRecordTab } from './ui/tabs/record';
 import { initPresetTab, initProtectTab } from './ui/tabs/presetProtect';
 import { initSequenceTab } from './ui/tabs/sequence';
 import { initScanTab } from './ui/tabs/scan';
 import { initScriptTab } from './ui/tabs/script';
-import { initSettingsTab } from './ui/tabs/settings';
+import { appVersion, initSettingsTab } from './ui/tabs/settings';
 import { WebSocketTransport } from './serial/proxy';
 import { WebSerialTransport, webSerialSupported } from './serial/transport';
 import { loadSettings, loadTransportPrefs, saveSettings, saveTransportPrefs, type AppSettings } from './storage/settings';
@@ -56,7 +57,8 @@ const $inProxy = $('#in-proxy') as HTMLInputElement;
 const $inV = $('#in-v') as HTMLInputElement;
 const $inA = $('#in-a') as HTMLInputElement;
 const $meters = $('#meters');
-const $ft = { model: $('#ft-model'), hw: $('#ft-hw'), fw: $('#ft-fw'), ver: $('#ft-ver') };
+const $ft = { model: $('#ft-model'), hw: $('#ft-hw'), fw: $('#ft-fw') };
+$('#ft-ver').append(appVersion());
 const $dashStatus = $('#dash-status') as HTMLElement;
 
 // ===== protocol log floating window (hidden by default; opened by Debug button, draggable/resizable/closable) =====
@@ -217,8 +219,6 @@ function refreshMeters(): void {
 
 function refreshStatusbar(): void {
   const st = device.getState();
-  // Version comes from build injection (__APP_VERSION__), VER prefix + author link.
-  $ft.ver.innerHTML = `VER ${__APP_VERSION__} <span class="ft-by">by <a class="version-tag-link" href="https://space.bilibili.com/28447213" target="_blank" rel="noopener" title="${t('foot.author')}">${t('foot.author')}</a></span>`;
   // Device model in the top-bar brand: shows "Power Supply" when disconnected, the actual model when connected.
   const modelEl = document.getElementById('brand-model');
   if (modelEl) modelEl.textContent = st.connected && st.info.modelName ? st.info.modelName : t('brand.model');
@@ -652,6 +652,7 @@ const tabInits: [string, () => void][] = [
       },
       () => location.reload(),
     )],
+  ['updates', () => mountUpdates(device)],
 ];
 for (const [label, fn] of tabInits) {
   try {
@@ -758,12 +759,16 @@ let kbdEnabled = false;
 function setKbdEnabled(on: boolean): void {
   kbdEnabled = on;
   kbdToggle.classList.toggle('on', on);
+  kbdToggle.setAttribute('aria-pressed', String(on));
+  kbdToggle.textContent = t(on ? 'kbd.on' : 'kbd.off');
   kbdToggle.title = on ? t('log.kbdEnabled') : t('log.kbdDisabled');
   if (!on) kbd.hide();
 }
 on($inV, 'focus', () => { if (kbdEnabled) kbd.show(); $inV.select(); });
 on($inA, 'focus', () => { if (kbdEnabled) kbd.show(); $inA.select(); });
 on(kbdToggle, 'click', () => setKbdEnabled(!kbdEnabled));
+setKbdEnabled(false);
+window.addEventListener('hashchange', () => { if (location.hash !== '#meter') kbd.hide(); });
 
 
 // ===== Debug button → protocol log floating window (created at top; this only handles show/hide/drag/close) =====

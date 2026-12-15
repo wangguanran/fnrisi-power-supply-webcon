@@ -3,6 +3,7 @@ import { fmtClock, fmtScaled } from '../ui/format';
 import type { PowerContext } from './context';
 import { summarize, type PowerPoint, type PowerSummary } from './stats';
 import { gapThreshold } from './tools';
+import { mountWindowEditor, nearestPoint, windowLabel } from './window';
 import './analysis.css';
 
 const channels = {
@@ -113,9 +114,11 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
           <div class="pa-head"><h2>输出波形</h2>
             <div class="pa-seg">${Object.entries(channels).map(([id, c]) => `<button data-metric="${id}">${c.label}</button>`).join('')}</div>
             <span class="spacer"></span>
-            <div class="pa-seg"><button data-range="0">全程</button><button data-range="300">近 5 分</button>
-              <button data-range="60">近 1 分</button><button data-range="10">近 10 秒</button></div>
+            <div class="pa-seg pa-ranges" role="group" aria-label="功耗分析窗口">
+              <button data-range="0">全程</button><button data-range="600">近 10 分</button><button data-range="300">近 5 分</button>
+              <button data-range="60">近 1 分</button><button data-range="10">近 10 秒</button><button data-range="custom">自定义</button></div>
           </div>
+          <form class="pw-editor" hidden></form>
           <div class="pa-graph" role="group" aria-label="拖动选择区间"><div class="pa-draw"></div><div class="pa-probe" hidden><span></span></div></div>
           <div class="pa-tools"><span class="pa-hint">拖动选择区间，双击恢复全程</span><span class="spacer"></span>
             <span class="pa-legend"></span><button data-do="exact" title="精确输入起止时间"></button><button data-range="0">恢复全程</button></div>
@@ -143,7 +146,9 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
 
   const get = (sel: string) => q(sel, root);
   const graph = get('.pa-graph'), probe = get('.pa-probe'), body = get('.pa-body');
-  const form = get('form') as HTMLFormElement;
+  const form = get('.pa-exact') as HTMLFormElement;
+  const editor = get('.pw-editor') as HTMLFormElement;
+  const edit = mountWindowEditor(editor, next => ctx.setWindow(next));
   const from = get('[name=from]') as HTMLInputElement, to = get('[name=to]') as HTMLInputElement;
   let metric: Metric = 'mw', plot: ReturnType<typeof renderPlot> | undefined;
   let drag: { id: number; x: number; anchor: number; selection?: Range } | null = null;
@@ -158,6 +163,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     (get('[data-do=mcp]') as HTMLButtonElement).disabled = true;
     (get('[data-do=csv]') as HTMLButtonElement).disabled = true;
     form.hidden = true;
+    editor.hidden = true;
     plot = undefined;
     drag = null;
   }
@@ -172,7 +178,6 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
       empty(points.length ? '已收到首个采样点，等待下一次测量。' : '暂无采样。请连接电源或从测试记录中选择一条记录。');
       return;
     }
-    const first = points[0].t, last = points[points.length - 1].t;
     const range = drag?.selection ?? ctx.range();
     let s: PowerSummary;
     try { s = summarize(points, range?.[0], range?.[1]); }
@@ -189,13 +194,13 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     root.querySelectorAll<HTMLButtonElement>('[data-metric]').forEach(btn => {
       btn.setAttribute('aria-pressed', String(btn.dataset.metric === metric));
     });
-    root.querySelectorAll<HTMLButtonElement>('[data-range]').forEach(btn => {
-      const seconds = Number(btn.dataset.range);
-      btn.disabled = seconds > 0 && last - first < seconds;
-      btn.setAttribute('aria-pressed', String(seconds === 0 ? !range : s.end_s === last && Math.abs(s.duration_s - seconds) < 1e-6));
+    const choice = drag?.selection ? null : ctx.window();
+    const active = choice && typeof choice === 'object' ? 'custom' : String(choice);
+    root.querySelectorAll<HTMLButtonElement>('.pa-ranges [data-range]').forEach(btn => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.range === active));
     });
     get('[data-do=exact]').textContent = clock(s.start_s) + ' – ' + clock(s.end_s);
-    get('.pa-tag').textContent = range ? '选定区间' : '全程';
+    get('.pa-tag').textContent = choice === null ? '选定区间' : windowLabel(choice);
     get('.pa-legend').textContent = '均值 ' + fmtScaled(s[channel.avg], channel.unit, metric === 'v' ? 4 : 2).join(' ');
     const [power, powerUnit] = fmtScaled(s.average_power_mw, 'mW', 2);
     const rows = [['平均电流', ...fmtScaled(s.average_current_ma, 'mA', 3)], ['平均电压', s.average_voltage_v.toFixed(4), 'V'],
@@ -226,7 +231,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     requestAnimationFrame(render);
   }
   function select(range: Range | null) {
-    form.hidden = true;
+    form.hidden = editor.hidden = true;
     get('.pa-note').textContent = '';
     ctx.select(range);
   }
@@ -234,7 +239,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     e.preventDefault();
     const points = ctx.points(), a = from.valueAsNumber, b = to.valueAsNumber;
     if (points.length < 2 || !(a >= points[0].t && b <= points[points.length - 1].t && b > a)) {
-      get('form [role=alert]').textContent = '请在采样范围内选择时间，结束时间须晚于开始时间。';
+      get('.pa-exact [role=alert]').textContent = '请在采样范围内选择时间，结束时间须晚于开始时间。';
       return;
     }
     select([a, b]);
@@ -247,15 +252,18 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     if (d.do === 'reset') select(null);
     if (d.metric) { metric = d.metric as Metric; schedule(); }
     if (d.range !== undefined) {
-      const list = ctx.points(), end = list[list.length - 1]?.t;
-      if (end !== undefined) select(+d.range ? [Math.max(list[0].t, end - Number(d.range)), end] : null);
+      form.hidden = editor.hidden = true;
+      get('.pa-note').textContent = '';
+      if (d.range === 'custom') edit(ctx.window());
+      else ctx.setWindow(Number(d.range));
     }
     if (d.do === 'cancel') form.hidden = true;
     if (d.do === 'exact' && plot) {
+      editor.hidden = true;
       form.hidden = false;
       from.value = String(plot.start);
       to.value = String(plot.end);
-      get('form [role=alert]').textContent = '';
+      get('.pa-exact [role=alert]').textContent = '';
       from.focus();
     }
     try {
@@ -292,13 +300,7 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     if (e.pointerType === 'touch') return;
     const list = ctx.points();
     if (!list.length) return;
-    let low = 0, high = list.length - 1;
-    while (low < high) {
-      const mid = (low + high) >>> 1;
-      if (list[mid].t < time) low = mid + 1;
-      else high = mid;
-    }
-    const point = low && time - list[low - 1].t < list[low].t - time ? list[low - 1] : list[low];
+    const point = nearestPoint(list, time);
     const px = plot.x(point.t), channel = channels[metric];
     probe.hidden = false;
     probe.style.left = px + 'px';
@@ -314,7 +316,10 @@ export function mountAnalysis(root: HTMLElement, ctx: PowerContext): void {
     else schedule();
   };
   graph.ondblclick = () => select(null);
-  ctx.subscribe(schedule);
+  ctx.subscribe(() => {
+    if (root.hidden) form.hidden = editor.hidden = true;
+    else schedule();
+  });
   new ResizeObserver(schedule).observe(graph);
   schedule();
 }

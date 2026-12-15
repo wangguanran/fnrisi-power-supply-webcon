@@ -2,6 +2,8 @@
 
 > [Local DPS-150P console, power analysis and read-only MCP](docs/zh/LOCAL.md) · The local monitor is optional. The Web Serial mode below still runs in the browser.
 
+The [wangguanran fork](https://github.com/wangguanran/fnrisi-power-supply-webcon/tree/feature/dps150p-power-mcp) adds rolling 10-minute and custom power windows. In **Settings**, check the site version or query FNIRSI's firmware listings for your exact model. File hashes are computed locally. Follow [FNIRSI's Windows 10/11 instructions](https://www.fnirsi.com/pages/manuals-firmwares?category=power-performance) for the USB drive upgrade. The web console does not flash the device.
+
 A pure-frontend web console for the **FNIRSI DPS-150 / DPS-150P** programmable DC power supply. Built for Chromium-based browsers that support [Web Serial](https://developer.chrome.com/articles/serial/) — no backend, no native install. Open the page and drive the device from a browser.
 
 In the [online console](https://fnirsi.wangguanran.com/), select **USB (WebSerial)** and a **Sample rate** before connecting. The default is Device push. A verified DPS-150P also supports polling targets of 20, 100, 500 and 1000 Hz (experimental). The displayed average counts valid measurement frames, including unsolicited pushes. Browser scheduling and device latency can reduce throughput. Disconnect to change rates. The record interval is a separate setting.

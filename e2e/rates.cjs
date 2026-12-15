@@ -81,6 +81,25 @@ function installPort({ replies, query, GROUP }) {
       const summary = await stats.innerText();
       if (rate !== '0') assert.ok(summary.includes(rate + ' Hz'), summary);
       assert.ok(Number(summary.match(fps)[1]) > 0, summary);
+      if (rate === '0') {
+        await page.route('**/firmware/cn/139.json', route => route.fulfill({ json: {
+          status: 1, list: [{ name: '固件升级', list: [{
+            title: 'DPS-150P 固件', pro_ids: '139', version: 'V1.10', pdf: '/uploads/mock.zip',
+          }] }],
+        }}));
+        await page.route('**/api/download', route => route.fulfill({ json: {
+          categories: [{ categoryId: 'power-performance', subCategories: [{ categoryId: 'dc-power-supply',
+            products: [{ model: 'DPS-150P', firmwares: [] }] }] }],
+        }}));
+        await page.click('#fw-open');
+        assert.ok(await page.isDisabled('#fw-model'));
+        assert.match(await page.innerText('#fw-info'), /HW V1\.0.*FW V1\.6/);
+        await page.click('#fw-check');
+        await page.waitForSelector('#fw-check:enabled');
+        assert.match(await page.innerText('#fw-status'), /发现更高版本.*V1\.10/);
+        assert.equal(await page.getAttribute('.fw-download a', 'href'), 'https://fnirsi.cn/uploads/mock.zip');
+        await page.click('#fw-close');
+      }
       await page.click('#btn-disconnect');
       await page.waitForSelector('#sel-rate:enabled');
       const final = await page.evaluate(() => window.portTest);

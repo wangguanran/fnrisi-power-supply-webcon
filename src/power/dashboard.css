@@ -6,7 +6,27 @@
 #power-strip #ps-power{color:var(--mint)}
 #power-strip #ps-current{color:var(--blue)}
 #power-strip .ps-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:end}
+#ps-window { max-width: 13em; }
+#ps-analysis { order: 1; }
+#power-strip .pw-editor, #tab-analysis .pw-editor {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--sec);
+  font-size: .875rem;
+}
+#power-strip .pw-editor { flex: 1 0 100%; border-top: 1px solid var(--thin); padding-top: 12px; justify-content: end; }
+#power-strip .pw-editor input, #tab-analysis .pw-editor input { width: 7em; margin-left: 4px; }
+.pw-editor [role=alert] { color: var(--red); }
+.pw-editor [role=alert]:empty { display: none; }
+@media(max-width:480px) {
+  #power-strip .pw-editor, #tab-analysis .pw-editor { justify-content: start; gap: 6px; }
+  #power-strip .pw-editor button, #tab-analysis .pw-editor button { padding-inline: 10px; }
+  #power-strip .pw-editor input, #tab-analysis .pw-editor input { width: 5em; }
+}
 #power-strip button, .power-replay button {color:var(--mint);background:var(--active);border:1px solid var(--mint)}
+#power-strip #ps-edit, #power-strip .pw-editor button[type=button] { color: var(--sec); border-color: var(--line); background: var(--ctrl); }
 .power-replay{justify-content:space-between;overflow-wrap:anywhere}
 .power-replay[hidden]{display:none}
 #connect-note{font-size:.875rem;color:var(--gold);padding:10px 14px;overflow-wrap:anywhere;background:var(--tray);border:1px solid var(--line);border-radius:9px}
